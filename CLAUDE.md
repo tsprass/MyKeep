@@ -80,3 +80,11 @@ Same `Authorization: Bearer kpr_...` header:
 - Never commit `.mykeep-data/`, `.env`, or plaintext `kpr_` tokens.
 - Never store Google Drive OAuth access tokens in `localStorage` or `sessionStorage` (keep strictly in memory in `src/lib/firebase.ts`).
 - Never perform Google Drive writes/deletions without explicit user confirmation via `DriveConfirmModal`.
+
+## Notes for Claude on Windows (user workflow)
+
+- Install with `npm install --legacy-peer-deps` (plain `npm install` hits peer-dep conflicts; bun is not installed). AI features need `GEMINI_API_KEY` in `.env` (copy `.env.example`).
+- Add `localhost` to Firebase Console → Authentication → Settings → Authorized domains, or login fails.
+- Creating many notes via MCP/API: send them **one at a time, ~2 s apart**, then `list_notes` and report the real count. Rapid parallel/sequential calls overwrite each other (`applyLocalMutation` reads stale `stateRef.current` in `src/App.tsx`). Skip titles that already exist.
+- The `mykeep` MCP is registered per project (`claude mcp add --transport http --scope local mykeep http://localhost:3000/mcp --header "Authorization: Bearer <token>"`); it needs `npm run dev` running. If it returns 401, the token was revoked: generate a new one in the app.
+- Source data for project-idea notes: `notas-mykeep.json` in Google Drive (`G:\My Drive`).
