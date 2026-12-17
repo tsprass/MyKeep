@@ -25,7 +25,28 @@ npm run dev
 - **Generating a token**: Open `http://localhost:3000` → sidebar **Claude & Antigravity** → create a token.
 - **Persistence**: Hashed tokens (SHA-256 only, never plaintext) are stored in `.mykeep-data/agent-tokens.json` (gitignored), so tokens **persist across server restarts**.
 
-### MCP Config Snippet (`http://localhost:3000`)
+### Claude Desktop Config (`claude_desktop_config.json`) — Recommended for Windows/Mac App
+
+Claude Desktop runs local MCP servers over **stdio** (it does NOT connect directly to `http://localhost` URLs via cloud Connectors, which is why remote connectors fail or ask for `claude remote-control`). Use the included zero-dependency `mcp-stdio.mjs` bridge in `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
+
+```json
+{
+  "mcpServers": {
+    "mykeep": {
+      "command": "node",
+      "args": ["ABSOLUTE_PATH_TO_MYKEEP/mcp-stdio.mjs"],
+      "env": {
+        "MYKEEP_URL": "http://localhost:3000/mcp",
+        "MYKEEP_TOKEN": "YOUR_KPR_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Restart Claude Desktop once after saving `claude_desktop_config.json`.
+
+### Claude Code CLI Config (Direct HTTP)
 
 ```json
 {

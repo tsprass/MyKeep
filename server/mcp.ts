@@ -674,11 +674,15 @@ export async function handleMcpRequest(
   const id = rpc.id ?? null;
 
   if (rpc.method === 'initialize') {
+    const requestedVersion =
+      typeof rpc.params?.protocolVersion === 'string' && rpc.params.protocolVersion.trim()
+        ? rpc.params.protocolVersion.trim()
+        : '2025-03-26';
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: '2025-03-26',
+        protocolVersion: requestedVersion,
         capabilities: {
           tools: { listChanged: false },
           resources: { subscribe: false, listChanged: false },
@@ -693,6 +697,10 @@ export async function handleMcpRequest(
 
   if (rpc.method === 'notifications/initialized' || rpc.method === 'ping') {
     return { jsonrpc: '2.0', id, result: {} };
+  }
+
+  if (rpc.method === 'prompts/list') {
+    return { jsonrpc: '2.0', id, result: { prompts: [] } };
   }
 
   if (rpc.method === 'tools/list') {
