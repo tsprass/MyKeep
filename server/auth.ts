@@ -117,7 +117,73 @@ export interface AgentTokenRecord {
   lastUsedAt: number | null;
 }
 
-const agentTokens: AgentTokenRecord[] = [];
+interface PersistedAgentTokenRecord {
+  id: string;
+  uid: string;
+  label: string;
+  agentType: 'claude' | 'antigravity' | 'custom';
+  tokenHashHex: string;
+  prefix: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), '.mykeep-data');
+const TOKENS_FILE = path.join(DATA_DIR, 'agent-tokens.json');
+
+function loadPersistedTokens(): AgentTokenRecord[] {
+  try {
+    if (!fs.existsSync(TOKENS_FILE)) return [];
+    const raw = fs.readFileSync(TOKENS_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as PersistedAgentTokenRecord[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item) =>
+          item &&
+          typeof item.id === 'string' &&
+          typeof item.uid === 'string' &&
+          typeof item.tokenHashHex === 'string' &&
+          item.tokenHashHex.length === 64
+      )
+      .map((item) => ({
+        id: item.id,
+        uid: item.uid,
+        label: item.label || 'Agente MCP',
+        agentType: item.agentType || 'claude',
+        tokenHash: Buffer.from(item.tokenHashHex, 'hex'),
+        prefix: item.prefix || 'kpr_...',
+        createdAt: Number(item.createdAt) || Date.now(),
+        lastUsedAt: typeof item.lastUsedAt === 'number' ? item.lastUsedAt : null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedTokens(records: AgentTokenRecord[]): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const serialized: PersistedAgentTokenRecord[] = records.map((r) => ({
+      id: r.id,
+      uid: r.uid,
+      label: r.label,
+      agentType: r.agentType,
+      tokenHashHex: r.tokenHash.toString('hex'),
+      prefix: r.prefix,
+      createdAt: r.createdAt,
+      lastUsedAt: r.lastUsedAt,
+    }));
+    fs.writeFileSync(TOKENS_FILE, JSON.stringify(serialized, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+  } catch (err) {
+    console.warn('Could not persist MCP agent tokens:', err);
+  }
+}
+
+const agentTokens: AgentTokenRecord[] = loadPersistedTokens();
 
 function hashToken(rawToken: string): Buffer {
   return crypto.createHash('sha256').update(rawToken, 'utf-8').digest();
@@ -141,6 +207,7 @@ export function createAgentToken(
     lastUsedAt: null,
   };
   agentTokens.push(record);
+  savePersistedTokens(agentTokens);
   const { tokenHash: _omit, ...safeRecord } = record;
   void _omit;
   return { token: rawToken, record: safeRecord };
@@ -160,6 +227,7 @@ export function revokeAgentToken(uid: string, tokenId: string): boolean {
   const idx = agentTokens.findIndex((t) => t.uid === uid && t.id === tokenId);
   if (idx === -1) return false;
   agentTokens.splice(idx, 1);
+  savePersistedTokens(agentTokens);
   return true;
 }
 
@@ -176,6 +244,7 @@ export function verifyAgentToken(
       crypto.timingSafeEqual(record.tokenHash, incomingHash)
     ) {
       record.lastUsedAt = Date.now();
+      savePersistedTokens(agentTokens);
       return {
         uid: record.uid,
         agentType: record.agentType,

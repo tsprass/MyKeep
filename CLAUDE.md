@@ -1,0 +1,82 @@
+# MyKeep — Guide for Claude & Agents
+
+MyKeep is a Google Keep-style notes PWA (bilingual PT / EN) with checklists, reminders, color coding, tag automation, Google Drive storage, and a built-in HTTP MCP server + REST API.
+
+## Running Locally
+
+```bash
+npm install
+npm run dev
+```
+
+- Opens at **`http://localhost:3000`** (use `localhost`, not `127.0.0.1`, so Firebase Google Sign-In works).
+- Server entry point: `server.ts` (Express + Vite middleware on port 3000).
+
+## Where Notes Live
+
+1. **Google Drive (source of truth)**: `MyKeep/mykeep-workspace.json` in the signed-in user's Google Drive (`drive.file` scope — the app only touches its own `MyKeep` folder and always asks confirmation before writing/deleting in Drive).
+2. **Browser offline cache**: `localStorage` per user (`src/lib/driveStore.ts`), synced to the local Express bridge while open.
+3. **Local MCP bridge cache**: `.mykeep-data/bridge-workspaces.json` (gitignored, mode `0600`). Survives server restarts so Claude can read notes and queue new notes/edits even before the browser tab is opened. When the user opens `http://localhost:3000`, queued mutations appear immediately and can be saved to Google Drive with one click (**Salvar no Drive / Save to Drive**).
+
+## Connecting Claude via MCP
+
+- **Endpoint**: `POST http://localhost:3000/mcp` (JSON-RPC 2.0 over HTTP)
+- **Auth header**: `Authorization: Bearer kpr_...`
+- **Generating a token**: Open `http://localhost:3000` → sidebar **Claude & Antigravity** → create a token.
+- **Persistence**: Hashed tokens (SHA-256 only, never plaintext) are stored in `.mykeep-data/agent-tokens.json` (gitignored), so tokens **persist across server restarts**.
+
+### MCP Config Snippet (`http://localhost:3000`)
+
+```json
+{
+  "mcpServers": {
+    "mykeep": {
+      "type": "http",
+      "url": "http://localhost:3000/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_KPR_TOKEN"
+      }
+    }
+  }
+}
+```
+
+### Available MCP Tools (`server/mcp.ts`)
+
+| Tool | Purpose |
+| --- | --- |
+| `list_notes` | List notes (optional filters: `tag`, `search`, `includeArchived`, `includeTrashed`) |
+| `get_note` | Fetch a single note by `noteId` |
+| `create_note` | Create a text or checklist note (`title`, `content`, `isChecklist`, `checklist`, `tags`, `color`, `pinned`, `reminderAt`) — auto-applies matching tag rules |
+| `update_note` | Patch an existing note (`noteId` + any note fields) |
+| `delete_note` | Move to trash (`permanent: false`) or permanently delete (`permanent: true`) |
+| `list_tags` | List all tags and automation rules |
+| `upsert_tag_rule` | Create or update a keyword/color/pin automation rule for a tag |
+| `organize_notes_by_tags` | Run AI/rule-based auto-organization across active notes |
+
+### REST API (`server.ts`)
+
+Same `Authorization: Bearer kpr_...` header:
+- `GET /api/v1/notes` (`?tag=&q=`)
+- `POST /api/v1/notes`
+- `PATCH /api/v1/notes/:id`
+- `DELETE /api/v1/notes/:id`
+- `GET /api/v1/tags`
+- `POST /api/v1/tags`
+- `POST /api/v1/organize`
+
+## Key Files
+
+- `server.ts` — Express server, `/mcp`, `/api/v1/*`, `/api/bridge/*` SSE stream
+- `server/mcp.ts` — MCP tool handlers & persisted bridge workspace state
+- `server/auth.ts` — Firebase ID token verification & persisted SHA-256 agent tokens
+- `src/lib/driveStore.ts` — Google Drive v3 API + offline local cache
+- `src/lib/firebase.ts` — Firebase Auth (`drive.file` scope, in-memory OAuth access token only)
+- `src/lib/i18n.tsx` — Bilingual PT / EN language provider (`mykeep_lang`)
+- `src/components/AgentsHub.tsx` — Token management, tag rules, MCP playground
+
+## Rules to Preserve
+
+- Never commit `.mykeep-data/`, `.env`, or plaintext `kpr_` tokens.
+- Never store Google Drive OAuth access tokens in `localStorage` or `sessionStorage` (keep strictly in memory in `src/lib/firebase.ts`).
+- Never perform Google Drive writes/deletions without explicit user confirmation via `DriveConfirmModal`.

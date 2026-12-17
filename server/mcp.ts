@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Response } from 'express';
 import type {
   AgentSource,
@@ -25,7 +27,63 @@ interface UserWorkspaceState {
   lastSyncedAt: number;
 }
 
-const workspaces = new Map<string, UserWorkspaceState>();
+interface PersistedWorkspaceEntry {
+  notes: Note[];
+  tagRules: TagRule[];
+  pendingMutations: BridgeMutationEvent[];
+  lastSyncedAt: number;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), '.mykeep-data');
+const WORKSPACES_FILE = path.join(DATA_DIR, 'bridge-workspaces.json');
+
+function loadPersistedWorkspaces(): Map<string, UserWorkspaceState> {
+  const map = new Map<string, UserWorkspaceState>();
+  try {
+    if (!fs.existsSync(WORKSPACES_FILE)) return map;
+    const raw = fs.readFileSync(WORKSPACES_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Record<string, PersistedWorkspaceEntry>;
+    if (!parsed || typeof parsed !== 'object') return map;
+    for (const [uid, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      map.set(uid, {
+        notes: Array.isArray(entry.notes) ? entry.notes.slice(0, 250) : [],
+        tagRules: Array.isArray(entry.tagRules) ? entry.tagRules.slice(0, 100) : [],
+        pendingMutations: Array.isArray(entry.pendingMutations)
+          ? entry.pendingMutations.slice(-100)
+          : [],
+        sseClients: new Set(),
+        lastSyncedAt: typeof entry.lastSyncedAt === 'number' ? entry.lastSyncedAt : Date.now(),
+      });
+    }
+  } catch {
+    // Start fresh if file is missing or malformed
+  }
+  return map;
+}
+
+function savePersistedWorkspaces(map: Map<string, UserWorkspaceState>): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const out: Record<string, PersistedWorkspaceEntry> = {};
+    for (const [uid, ws] of map.entries()) {
+      out[uid] = {
+        notes: ws.notes,
+        tagRules: ws.tagRules,
+        pendingMutations: ws.pendingMutations,
+        lastSyncedAt: ws.lastSyncedAt,
+      };
+    }
+    fs.writeFileSync(WORKSPACES_FILE, JSON.stringify(out, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+  } catch (err) {
+    console.warn('Could not persist MCP workspace cache:', err);
+  }
+}
+
+const workspaces = loadPersistedWorkspaces();
 
 function getOrCreateWorkspace(uid: string): UserWorkspaceState {
   let ws = workspaces.get(uid);
@@ -47,6 +105,7 @@ export function syncUserWorkspace(uid: string, notes: Note[], tagRules: TagRule[
   ws.notes = notes.slice(0, 250);
   ws.tagRules = tagRules.slice(0, 100);
   ws.lastSyncedAt = Date.now();
+  savePersistedWorkspaces(workspaces);
 }
 
 export function registerSseClient(uid: string, res: Response): () => void {
@@ -66,6 +125,7 @@ export function acknowledgeMutations(uid: string, mutationIds: string[]): void {
   const ws = getOrCreateWorkspace(uid);
   const idSet = new Set(mutationIds);
   ws.pendingMutations = ws.pendingMutations.filter((m) => !idSet.has(m.mutationId));
+  savePersistedWorkspaces(workspaces);
 }
 
 function emitMutation(uid: string, event: BridgeMutationEvent): void {
@@ -74,6 +134,7 @@ function emitMutation(uid: string, event: BridgeMutationEvent): void {
   if (ws.pendingMutations.length > 100) {
     ws.pendingMutations.shift();
   }
+  savePersistedWorkspaces(workspaces);
   const payload = `event: mutation\ndata: ${JSON.stringify(event)}\n\n`;
   for (const client of ws.sseClients) {
     try {
