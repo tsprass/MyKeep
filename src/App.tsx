@@ -794,12 +794,40 @@ function MyKeepWorkspace() {
       setNeedsAuth(false);
     } catch (err) {
       console.error('Login failed:', err);
-      setAuthNotice(
-        t(
-          'O login foi cancelado ou bloqueado pelo navegador. Permita pop-ups e tente novamente.',
-          'Sign-in was canceled or blocked by the browser. Allow pop-ups and try again.'
-        )
-      );
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthNotice(
+          t(
+            `Domínio "${host}" não autorizado no Firebase Auth. Tente abrir em http://localhost:3000 ou adicione "${host}" em Firebase Console → Authentication → Settings → Authorized domains.`,
+            `Domain "${host}" is not authorized in Firebase Auth. Try opening http://localhost:3000 or add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+          )
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthNotice(
+          t(
+            'O navegador bloqueou a janela de login. Permita pop-ups para este endereço e tente novamente.',
+            'Your browser blocked the sign-in window. Allow pop-ups for this address and try again.'
+          )
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthNotice(
+          t(
+            'A janela de login foi fechada antes de concluir. Tente novamente.',
+            'The sign-in window was closed before finishing. Please try again.'
+          )
+        );
+      } else {
+        setAuthNotice(
+          t(
+            `Não foi possível concluir o login${code ? ` (${code})` : ''}. Verifique se está acessando por http://localhost:3000 e permita pop-ups.`,
+            `Could not complete sign-in${code ? ` (${code})` : ''}. Make sure you open http://localhost:3000 and allow pop-ups.`
+          )
+        );
+      }
     } finally {
       setIsLoggingIn(false);
     }
