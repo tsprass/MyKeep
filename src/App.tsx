@@ -65,6 +65,7 @@ import {
   logout,
 } from './lib/firebase';
 import { downloadMarkdownFile, notesBundleToMarkdown } from './lib/markdownExport';
+import { LanguageProvider, useI18n } from './lib/i18n';
 import {
   applyRulesToNoteData,
   NOTE_COLORS,
@@ -81,6 +82,7 @@ import {
 } from './types';
 
 function MyKeepWorkspace() {
+  const { lang, locale, setLang, t, colorLabel } = useI18n();
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [needsAuth, setNeedsAuth] = useState(true);
   const [user, setUser] = useState<User | null>(null);
@@ -164,9 +166,23 @@ function MyKeepWorkspace() {
   const handleDriveAuthExpired = useCallback(() => {
     clearAccessToken();
     setAccessToken(null);
-    setNeedsAuth(true);
-    setAuthNotice('Sua sessão com o Google Drive expirou. Entre novamente com o Google para continuar.');
-  }, []);
+    if (uid && loadLocalCache(uid)) {
+      showToast(
+        t(
+          'Sessão do Google Drive expirada. Clique em "Salvar no Drive" para reconectar.',
+          'Google Drive session expired. Click "Save to Drive" to reconnect.'
+        )
+      );
+    } else {
+      setNeedsAuth(true);
+      setAuthNotice(
+        t(
+          'Sua sessão com o Google Drive expirou. Entre novamente com o Google para continuar.',
+          'Your Google Drive session expired. Sign in with Google again to continue.'
+        )
+      );
+    }
+  }, [uid, showToast, t]);
 
   const persistLocalSnapshot = useCallback(
     (
@@ -261,7 +277,12 @@ function MyKeepWorkspace() {
           return;
         }
         const message =
-          err instanceof Error ? err.message : 'Não foi possível carregar suas notas do Google Drive.';
+          err instanceof Error
+            ? err.message
+            : t(
+                'Não foi possível carregar suas notas do Google Drive.',
+                'Could not load your notes from Google Drive.'
+              );
         setDriveError(message);
         if (local) {
           setNotes(local.data.notes);
@@ -276,16 +297,31 @@ function MyKeepWorkspace() {
         setDataLoading(false);
       }
     },
-    [handleDriveAuthExpired, persistLocalSnapshot]
+    [handleDriveAuthExpired, persistLocalSnapshot, t]
   );
 
-  // Initialize Google Auth listener (in-memory OAuth access token)
+  // Initialize Google Auth listener (in-memory OAuth access token; returning users open local cache immediately)
   useEffect(() => {
     const unsubscribe = initAuth(
       (signedInUser, token) => {
         setUser(signedInUser);
         setAccessToken(token);
-        setNeedsAuth(false);
+        const existingLocal = loadLocalCache(signedInUser.uid);
+        if (token) {
+          setNeedsAuth(false);
+        } else if (existingLocal) {
+          // Returning user with saved offline workspace: open immediately without forcing login screen
+          setNotes(existingLocal.data.notes);
+          setTagRules(existingLocal.data.tagRules);
+          setAgentLogs(existingLocal.data.agentLogs);
+          setDriveFolderId(existingLocal.folderId);
+          setDriveFileId(existingLocal.fileId);
+          setLastSyncedAt(existingLocal.lastSyncedAt);
+          setPendingSummaries(existingLocal.pendingSummaries);
+          setNeedsAuth(false);
+        } else {
+          setNeedsAuth(true);
+        }
         setIsCheckingAuth(false);
       },
       () => {
@@ -303,6 +339,27 @@ function MyKeepWorkspace() {
     if (isCheckingAuth || needsAuth || !uid || !accessToken) return;
     void fetchFromDrive(uid, accessToken);
   }, [isCheckingAuth, needsAuth, uid, accessToken, fetchFromDrive]);
+
+  // Reconnects Google Drive in 1 click when user wants to sync after reopening the app
+  const ensureDriveToken = useCallback(async (): Promise<string | null> => {
+    const existing = accessToken || getAccessToken();
+    if (existing) return existing;
+    try {
+      const res = await googleSignIn(user?.email);
+      setUser(res.user);
+      setAccessToken(res.accessToken);
+      setNeedsAuth(false);
+      return res.accessToken;
+    } catch {
+      showToast(
+        t(
+          'Conexão com o Google Drive cancelada. Suas notas continuam salvas localmente.',
+          'Google Drive connection canceled. Your notes are still saved locally.'
+        )
+      );
+      return null;
+    }
+  }, [accessToken, user?.email, showToast, t]);
 
   const applyLocalMutation = useCallback(
     (
@@ -351,15 +408,17 @@ function MyKeepWorkspace() {
   const executeDriveSave = useCallback(
     async (overrideData?: DriveWorkspaceData) => {
       if (!uid) return;
-      const token = accessToken || getAccessToken();
-      if (!token) {
-        handleDriveAuthExpired();
-        return;
-      }
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        showToast('Você está offline. Suas alterações já estão salvas localmente neste aparelho.');
+        showToast(
+          t(
+            'Você está offline. Suas alterações já estão salvas localmente neste aparelho.',
+            'You are offline. Your changes are safely saved locally on this device.'
+          )
+        );
         return;
       }
+      const token = await ensureDriveToken();
+      if (!token) return;
 
       const curr = stateRef.current;
       const payload: DriveWorkspaceData = overrideData ?? {
@@ -392,20 +451,28 @@ function MyKeepWorkspace() {
           lastSyncedAt: saved.savedAt,
           pendingSummaries: [],
         });
-        showToast('Notas salvas em MyKeep no seu Google Drive.');
+        showToast(
+          t(
+            'Notas salvas em MyKeep no seu Google Drive.',
+            'Notes saved to MyKeep in your Google Drive.'
+          )
+        );
       } catch (err) {
         if (err instanceof DriveAuthExpiredError) {
           handleDriveAuthExpired();
           return;
         }
-        const msg = err instanceof Error ? err.message : 'Falha ao salvar no Google Drive.';
+        const msg =
+          err instanceof Error
+            ? err.message
+            : t('Falha ao salvar no Google Drive.', 'Failed to save to Google Drive.');
         setDriveError(msg);
         showToast(msg);
       } finally {
         setIsSavingDrive(false);
       }
     },
-    [uid, accessToken, handleDriveAuthExpired, persistLocalSnapshot, showToast]
+    [uid, ensureDriveToken, handleDriveAuthExpired, persistLocalSnapshot, showToast, t]
   );
 
   const requestSaveToDrive = useCallback(() => {
@@ -414,24 +481,37 @@ function MyKeepWorkspace() {
     const items =
       curr.pendingSummaries.length > 0
         ? curr.pendingSummaries
-        : [`Salvar snapshot completo (${curr.notes.length} nota(s) e ${curr.tagRules.length} regra(s))`];
+        : [
+            t(
+              `Salvar snapshot completo (${curr.notes.length} nota(s) e ${curr.tagRules.length} regra(s))`,
+              `Save full snapshot (${curr.notes.length} note(s) and ${curr.tagRules.length} rule(s))`
+            ),
+          ];
 
     setConfirmRequest({
       title: isFirstCreation
-        ? 'Criar arquivo de notas no Google Drive?'
-        : 'Atualizar notas no Google Drive?',
+        ? t('Criar arquivo de notas no Google Drive?', 'Create notes file in Google Drive?')
+        : t('Atualizar notas no Google Drive?', 'Update notes in Google Drive?'),
       description: isFirstCreation
-        ? 'Isso criará a pasta MyKeep e o arquivo de notas no seu Google Drive com os dados atuais.'
-        : 'O arquivo existente no seu Google Drive será atualizado com as alterações listadas abaixo.',
+        ? t(
+            'Isso criará a pasta MyKeep e o arquivo de notas no seu Google Drive com os dados atuais.',
+            'This will create the MyKeep folder and notes file in your Google Drive with your current data.'
+          )
+        : t(
+            'O arquivo existente no seu Google Drive será atualizado com as alterações listadas abaixo.',
+            'The existing file in your Google Drive will be updated with the changes listed below.'
+          ),
       targetFile: `${DRIVE_FOLDER_NAME}/${DRIVE_WORKSPACE_FILENAME}`,
       items,
-      confirmLabel: isFirstCreation ? 'Criar e salvar no Drive' : 'Confirmar e salvar no Drive',
+      confirmLabel: isFirstCreation
+        ? t('Criar e salvar no Drive', 'Create and save to Drive')
+        : t('Confirmar e salvar no Drive', 'Confirm and save to Drive'),
       destructive: false,
       onConfirm: async () => {
         await executeDriveSave();
       },
     });
-  }, [executeDriveSave]);
+  }, [executeDriveSave, t]);
 
   const commitBridgeMutation = useCallback(
     async (event: BridgeMutationEvent) => {
@@ -586,12 +666,17 @@ function MyKeepWorkspace() {
         }
 
         await ackBridgeMutations([event.mutationId]);
-        showToast(`${event.summary} — clique em "Salvar no Google Drive" para confirmar no Drive.`);
+        showToast(
+          t(
+            `${event.summary} — clique em "Salvar no Drive" para confirmar no Drive.`,
+            `${event.summary} — click "Save to Drive" to confirm in Drive.`
+          )
+        );
       } catch (err) {
         console.error('Failed to process bridge mutation:', err);
       }
     },
-    [uid, applyLocalMutation, showToast]
+    [uid, applyLocalMutation, showToast, t]
   );
 
   // Subscribe to Claude & Antigravity MCP live stream when authenticated
@@ -710,7 +795,10 @@ function MyKeepWorkspace() {
     } catch (err) {
       console.error('Login failed:', err);
       setAuthNotice(
-        'O login foi cancelado ou bloqueado pelo navegador. Permita pop-ups e tente novamente.'
+        t(
+          'O login foi cancelado ou bloqueado pelo navegador. Permita pop-ups e tente novamente.',
+          'Sign-in was canceled or blocked by the browser. Allow pop-ups and try again.'
+        )
       );
     } finally {
       setIsLoggingIn(false);
@@ -744,7 +832,10 @@ function MyKeepWorkspace() {
     const created = buildNewNote(uid, { ...input, lastEditedBy: 'user' });
     applyLocalMutation(
       (curr) => ({ notes: [created, ...curr.notes] }),
-      `Nova nota: "${created.title || 'Sem título'}"`
+      t(
+        `Nova nota: "${created.title || 'Sem título'}"`,
+        `New note: "${created.title || 'Untitled'}"`
+      )
     );
   };
 
@@ -765,14 +856,16 @@ function MyKeepWorkspace() {
 
   const handleDeleteNoteForever = (note: Note) => {
     if (!uid) return;
-    const title = note.title || 'Sem título';
+    const title = note.title || t('Sem título', 'Untitled');
     setConfirmRequest({
-      title: 'Excluir nota permanentemente?',
-      description:
+      title: t('Excluir nota permanentemente?', 'Delete note permanently?'),
+      description: t(
         'A nota será removida definitivamente e o arquivo no seu Google Drive será atualizado.',
+        'The note will be permanently removed and your Google Drive file will be updated.'
+      ),
       targetFile: `${DRIVE_FOLDER_NAME}/${DRIVE_WORKSPACE_FILENAME}`,
-      items: [`Excluir permanentemente: "${title}"`],
-      confirmLabel: 'Excluir e atualizar Drive',
+      items: [t(`Excluir permanentemente: "${title}"`, `Permanently delete: "${title}"`)],
+      confirmLabel: t('Excluir e atualizar Drive', 'Delete and update Drive'),
       destructive: true,
       onConfirm: async () => {
         const curr = stateRef.current;
@@ -787,7 +880,10 @@ function MyKeepWorkspace() {
             agentLogs: curr.agentLogs,
           });
         } else {
-          const nextPending = [`Nota excluída: "${title}"`, ...curr.pendingSummaries].slice(0, 50);
+          const nextPending = [
+            t(`Nota excluída: "${title}"`, `Deleted note: "${title}"`),
+            ...curr.pendingSummaries,
+          ].slice(0, 50);
           setPendingSummaries(nextPending);
           persistLocalSnapshot(uid, {
             notes: nextNotes,
@@ -798,7 +894,12 @@ function MyKeepWorkspace() {
             lastSyncedAt: curr.lastSyncedAt,
             pendingSummaries: nextPending,
           });
-          showToast('Nota removida localmente. Sincronize com o Google Drive ao reconectar.');
+          showToast(
+            t(
+              'Nota removida localmente. Sincronize com o Google Drive ao reconectar.',
+              'Note removed locally. Sync with Google Drive when back online.'
+            )
+          );
         }
       },
     });
@@ -807,15 +908,17 @@ function MyKeepWorkspace() {
   const handleDeleteTagRule = async (ruleId: string) => {
     if (!uid) return;
     const rule = tagRules.find((r) => r.id === ruleId);
-    const label = rule ? `#${rule.name}` : 'regra de tag';
+    const label = rule ? `#${rule.name}` : t('regra de tag', 'tag rule');
 
     setConfirmRequest({
-      title: `Remover regra ${label}?`,
-      description:
+      title: t(`Remover regra ${label}?`, `Remove rule ${label}?`),
+      description: t(
         'A regra será removida e o arquivo do MyKeep no Google Drive será atualizado.',
+        'The rule will be removed and your MyKeep file in Google Drive will be updated.'
+      ),
       targetFile: `${DRIVE_FOLDER_NAME}/${DRIVE_WORKSPACE_FILENAME}`,
-      items: [`Remover regra automática: ${label}`],
-      confirmLabel: 'Remover e atualizar Drive',
+      items: [t(`Remover regra automática: ${label}`, `Remove auto-rule: ${label}`)],
+      confirmLabel: t('Remover e atualizar Drive', 'Remove and update Drive'),
       destructive: true,
       onConfirm: async () => {
         const curr = stateRef.current;
@@ -830,7 +933,10 @@ function MyKeepWorkspace() {
             agentLogs: curr.agentLogs,
           });
         } else {
-          const nextPending = [`Regra removida: ${label}`, ...curr.pendingSummaries].slice(0, 50);
+          const nextPending = [
+            t(`Regra removida: ${label}`, `Removed rule: ${label}`),
+            ...curr.pendingSummaries,
+          ].slice(0, 50);
           setPendingSummaries(nextPending);
           persistLocalSnapshot(uid, {
             notes: curr.notes,
@@ -842,7 +948,7 @@ function MyKeepWorkspace() {
             pendingSummaries: nextPending,
           });
         }
-        showToast(`Regra ${label} removida.`);
+        showToast(t(`Regra ${label} removida.`, `Rule ${label} removed.`));
       },
     });
   };
@@ -872,7 +978,10 @@ function MyKeepWorkspace() {
       const log = buildAgentLog(uid, {
         agent: 'ai-organizer',
         action: 'apply_keyword_rules',
-        summary: `Regras de palavras-chave aplicadas em ${updated} nota(s).`,
+        summary: t(
+          `Regras de palavras-chave aplicadas em ${updated} nota(s).`,
+          `Keyword rules applied to ${updated} note(s).`
+        ),
         affectedCount: updated,
       });
       applyLocalMutation(
@@ -880,11 +989,18 @@ function MyKeepWorkspace() {
           notes: nextNotes,
           agentLogs: [log, ...c.agentLogs].slice(0, 50),
         }),
-        `Regras aplicadas em ${updated} nota(s)`
+        t(`Regras aplicadas em ${updated} nota(s)`, `Rules applied to ${updated} note(s)`)
       );
-      showToast(`${updated} nota(s) atualizada(s) localmente.`);
+      showToast(
+        t(`${updated} nota(s) atualizada(s) localmente.`, `${updated} note(s) updated locally.`)
+      );
     } else {
-      showToast('Todas as notas já estão em conformidade com as regras.');
+      showToast(
+        t(
+          'Todas as notas já estão em conformidade com as regras.',
+          'All notes already match your rules.'
+        )
+      );
     }
     return updated;
   };
@@ -931,9 +1047,17 @@ function MyKeepWorkspace() {
           tagRules: nextRules,
           agentLogs: [log, ...c.agentLogs].slice(0, 50),
         }),
-        `Auto-organização: ${updatedCount} nota(s) e ${plan.newTagRules.length} regra(s)`
+        t(
+          `Auto-organização: ${updatedCount} nota(s) e ${plan.newTagRules.length} regra(s)`,
+          `Auto-organize: ${updatedCount} note(s) and ${plan.newTagRules.length} rule(s)`
+        )
       );
-      showToast(`${updatedCount} nota(s) organizada(s). Salve no Google Drive para confirmar.`);
+      showToast(
+        t(
+          `${updatedCount} nota(s) organizada(s). Salve no Google Drive para confirmar.`,
+          `${updatedCount} note(s) organized. Save to Google Drive to confirm.`
+        )
+      );
     }
   };
 
@@ -946,73 +1070,90 @@ function MyKeepWorkspace() {
       (curr) => ({
         tagRules: upsertTagRuleInList(curr.tagRules, uid, {
           name: slug,
-          description: `Notas classificadas sob #${slug}`,
+          description: t(`Notas classificadas sob #${slug}`, `Notes filed under #${slug}`),
           keywords: [],
           autoColor: 'default',
           autoPin: false,
         }).rules,
       }),
-      `Nova tag #${slug}`
+      t(`Nova tag #${slug}`, `New tag #${slug}`)
     );
     setQuickTagInput('');
     setAddingQuickTag(false);
     setActiveView('tag');
     setSelectedTag(slug);
-    showToast(`Tag #${slug} criada.`);
+    showToast(t(`Tag #${slug} criada.`, `Tag #${slug} created.`));
   };
 
-  const handleRequestRefreshDrive = () => {
-    if (!uid || !accessToken) return;
+  const handleRequestRefreshDrive = async () => {
+    if (!uid) return;
+    const token = await ensureDriveToken();
+    if (!token) return;
     if (pendingSummaries.length > 0) {
       setConfirmRequest({
-        title: 'Recarregar do Google Drive?',
-        description:
+        title: t('Recarregar do Google Drive?', 'Reload from Google Drive?'),
+        description: t(
           'Você tem alterações locais ainda não salvas no Google Drive. Recarregar agora substituirá essas alterações pela versão salva no Drive.',
+          'You have local changes not yet saved to Google Drive. Reloading now will replace them with the version stored in Drive.'
+        ),
         targetFile: `${DRIVE_FOLDER_NAME}/${DRIVE_WORKSPACE_FILENAME}`,
         items: pendingSummaries,
-        confirmLabel: 'Descartar locais e recarregar',
+        confirmLabel: t('Descartar locais e recarregar', 'Discard local changes and reload'),
         destructive: true,
         onConfirm: async () => {
-          await fetchFromDrive(uid, accessToken, { forceOverwriteLocal: true });
-          showToast('Notas recarregadas do Google Drive.');
+          await fetchFromDrive(uid, token, { forceOverwriteLocal: true });
+          showToast(t('Notas recarregadas do Google Drive.', 'Notes reloaded from Google Drive.'));
         },
       });
     } else {
-      void fetchFromDrive(uid, accessToken, { forceOverwriteLocal: true }).then(() => {
-        showToast('Notas atualizadas do Google Drive.');
-      });
+      await fetchFromDrive(uid, token, { forceOverwriteLocal: true });
+      showToast(t('Notas atualizadas do Google Drive.', 'Notes refreshed from Google Drive.'));
     }
   };
 
   const handleSaveMarkdownToDrive = (titleLabel: string, notesList: Note[]) => {
-    const token = accessToken || getAccessToken();
-    if (!token) {
-      handleDriveAuthExpired();
-      return;
-    }
     const dateSlug = new Date().toISOString().slice(0, 10);
     const filename = `mykeep-${titleLabel.toLowerCase().replace(/^#/, '')}-${dateSlug}`;
     setConfirmRequest({
-      title: 'Salvar cópia Markdown no Google Drive?',
-      description:
+      title: t('Salvar cópia Markdown no Google Drive?', 'Save Markdown copy to Google Drive?'),
+      description: t(
         'Um novo arquivo Markdown legível será salvo na pasta MyKeep do seu Google Drive.',
+        'A readable Markdown file will be saved inside the MyKeep folder in your Google Drive.'
+      ),
       targetFile: `${DRIVE_FOLDER_NAME}/${filename}.md`,
-      items: [`Incluir ${notesList.length} nota(s) de "${titleLabel}"`],
-      confirmLabel: 'Salvar .md no Drive',
+      items: [
+        t(
+          `Incluir ${notesList.length} nota(s) de "${titleLabel}"`,
+          `Include ${notesList.length} note(s) from "${titleLabel}"`
+        ),
+      ],
+      confirmLabel: t('Salvar .md no Drive', 'Save .md to Drive'),
       destructive: false,
       onConfirm: async () => {
+        const token = await ensureDriveToken();
+        if (!token) return;
         try {
-          const md = notesBundleToMarkdown(notesList, titleLabel);
+          const md = notesBundleToMarkdown(notesList, titleLabel, lang);
           const res = await saveMarkdownBackupToDrive(token, driveFolderId, filename, md);
           if (!driveFolderId) setDriveFolderId(res.folderId);
-          showToast(`Arquivo ${filename}.md salvo na pasta MyKeep do Drive.`);
+          showToast(
+            t(
+              `Arquivo ${filename}.md salvo na pasta MyKeep do Drive.`,
+              `File ${filename}.md saved in your MyKeep Drive folder.`
+            )
+          );
         } catch (err) {
           if (err instanceof DriveAuthExpiredError) {
             handleDriveAuthExpired();
             return;
           }
           showToast(
-            err instanceof Error ? err.message : 'Erro ao salvar Markdown no Google Drive.'
+            err instanceof Error
+              ? err.message
+              : t(
+                  'Erro ao salvar Markdown no Google Drive.',
+                  'Failed to save Markdown to Google Drive.'
+                )
           );
         }
       },
@@ -1030,10 +1171,45 @@ function MyKeepWorkspace() {
     }
   };
 
+  const languageSwitcher = (
+    <div
+      role="group"
+      aria-label={t('Selecionar idioma', 'Select language')}
+      className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0E1116] p-0.5 text-[11px] font-semibold shrink-0"
+    >
+      <button
+        type="button"
+        onClick={() => setLang('pt')}
+        aria-pressed={lang === 'pt'}
+        className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap ${
+          lang === 'pt'
+            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+        }`}
+      >
+        PT
+      </button>
+      <button
+        type="button"
+        onClick={() => setLang('en')}
+        aria-pressed={lang === 'en'}
+        className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap ${
+          lang === 'en'
+            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+        }`}
+      >
+        EN
+      </button>
+    </div>
+  );
+
   if (isCheckingAuth) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F8F9FA] dark:bg-[#0E1116]">
-        <div className="text-sm text-slate-500 dark:text-slate-400">Carregando MyKeep...</div>
+        <div className="text-sm text-slate-500 dark:text-slate-400">
+          {t('Carregando MyKeep...', 'Loading MyKeep...')}
+        </div>
       </div>
     );
   }
@@ -1047,10 +1223,11 @@ function MyKeepWorkspace() {
           </span>
           <div className="flex items-center gap-3 shrink-0">
             <PWAInstallButton variant="header" />
+            {languageSwitcher}
             <button
               type="button"
               onClick={() => setDarkMode((d) => !d)}
-              title="Alternar tema"
+              title={t('Alternar tema', 'Toggle theme')}
               className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -1063,28 +1240,57 @@ function MyKeepWorkspace() {
             <div className="space-y-2.5">
               <div className="inline-flex items-center gap-2 text-xs font-medium text-amber-700 dark:text-amber-400">
                 <HardDrive className="w-4 h-4" />
-                <span>Armazenamento direto no seu Google Drive</span>
+                <span>
+                  {t(
+                    'Armazenamento direto no seu Google Drive',
+                    'Stored directly in your Google Drive'
+                  )}
+                </span>
               </div>
               <h1
                 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight"
                 style={{ textWrap: 'balance' }}
               >
-                Suas notas no estilo Keep, salvas no seu próprio Google Drive.
+                {t(
+                  'Suas notas no estilo Keep, salvas no seu próprio Google Drive.',
+                  'Your Keep-style notes, saved in your own Google Drive.'
+                )}
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                Conecte sua conta Google para criar e editar notas, checklists e lembretes com cópia
-                offline local, organização automática por tags e integração MCP para Claude e
-                Antigravity.
+                {t(
+                  'Conecte sua conta Google para criar e editar notas, checklists e lembretes com cópia offline local, organização automática por tags e integração MCP para Claude e Antigravity.',
+                  'Connect your Google account to create and edit notes, checklists, and reminders with local offline storage, automatic tag organization, and MCP integration for Claude and Antigravity.'
+                )}
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0E1116] p-4 space-y-2 text-xs text-slate-600 dark:text-slate-400">
               <p className="font-semibold text-slate-900 dark:text-slate-100">
-                O que o acesso ao Google Drive faz:
+                {t('O que o acesso ao Google Drive faz:', 'What Google Drive access does:')}
               </p>
-              <p>• Acessa somente a pasta <span className="font-mono text-slate-800 dark:text-slate-200">MyKeep</span> criada por este aplicativo no seu Drive.</p>
-              <p>• Não lê nem altera nenhum outro arquivo pessoal do seu Google Drive.</p>
-              <p>• Sempre pede confirmação antes de atualizar ou excluir arquivos no Drive.</p>
+              <p>
+                •{' '}
+                {t('Acessa somente a pasta ', 'Accesses only the ')}
+                <span className="font-mono text-slate-800 dark:text-slate-200">MyKeep</span>
+                {t(
+                  ' criada por este aplicativo no seu Drive.',
+                  ' folder created by this app in your Drive.'
+                )}
+              </p>
+              <p>
+                •{' '}
+                {t(
+                  'Não lê nem altera nenhum outro arquivo pessoal do seu Google Drive.',
+                  'Never reads or modifies any other personal files in your Google Drive.'
+                )}
+              </p>
+              <p>
+                •{' '}
+                {t(
+                  'Sempre pede confirmação antes de atualizar ou excluir arquivos no Drive.',
+                  'Always asks for confirmation before updating or deleting files in Drive.'
+                )}
+              </p>
             </div>
 
             {authNotice && (
@@ -1097,7 +1303,11 @@ function MyKeepWorkspace() {
               <GoogleSignInButton
                 onClick={() => void handleLogin()}
                 disabled={isLoggingIn}
-                label={isLoggingIn ? 'Conectando ao Google Drive...' : 'Entrar com Google'}
+                label={
+                  isLoggingIn
+                    ? t('Conectando ao Google Drive...', 'Connecting to Google Drive...')
+                    : t('Entrar com Google', 'Sign in with Google')
+                }
               />
             </div>
           </div>
@@ -1113,16 +1323,18 @@ function MyKeepWorkspace() {
   ).length;
   const viewTitle =
     activeView === 'notes'
-      ? 'Notas'
+      ? t('Notas', 'Notes')
       : activeView === 'reminders'
-      ? 'Lembretes'
+      ? t('Lembretes', 'Reminders')
       : activeView === 'archive'
-      ? 'Arquivo'
+      ? t('Arquivo', 'Archive')
       : activeView === 'trash'
-      ? 'Lixeira'
+      ? t('Lixeira', 'Trash')
       : activeView === 'agents'
       ? 'Claude & Antigravity'
       : `#${selectedTag}`;
+
+  const untitledLabel = t('Sem título', 'Untitled');
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F9FA] dark:bg-[#0E1116] text-slate-900 dark:text-slate-100">
@@ -1133,7 +1345,7 @@ function MyKeepWorkspace() {
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            aria-label="Abrir menu lateral"
+            aria-label={t('Abrir menu lateral', 'Open sidebar menu')}
             className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5"
           >
             <Menu className="w-5 h-5" />
@@ -1165,7 +1377,7 @@ function MyKeepWorkspace() {
                 setSearchQuery(e.target.value);
                 if (activeView === 'agents') setActiveView('notes');
               }}
-              placeholder="Buscar notas ou #tags..."
+              placeholder={t('Buscar notas ou #tags...', 'Search notes or #tags...')}
               className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0E1116] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
             />
           </div>
@@ -1175,7 +1387,7 @@ function MyKeepWorkspace() {
               setShowFilters((v) => !v);
               if (activeView === 'agents') setActiveView('notes');
             }}
-            title="Busca avançada e filtros"
+            title={t('Busca avançada e filtros', 'Advanced search and filters')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               showFilters || activeFilterCount > 0
                 ? 'border-amber-500/60 bg-amber-500/10 text-amber-800 dark:text-amber-300'
@@ -1183,7 +1395,7 @@ function MyKeepWorkspace() {
             }`}
           >
             <Filter className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Filtros</span>
+            <span className="hidden md:inline">{t('Filtros', 'Filters')}</span>
             {activeFilterCount > 0 && (
               <span className="tabular-nums font-semibold">({activeFilterCount})</span>
             )}
@@ -1196,7 +1408,7 @@ function MyKeepWorkspace() {
             type="button"
             onClick={requestSaveToDrive}
             disabled={isSavingDrive || !isOnline}
-            title="Salvar alterações no Google Drive"
+            title={t('Salvar alterações no Google Drive', 'Save changes to Google Drive')}
             className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
               pendingSummaries.length > 0
                 ? 'border-amber-500 bg-amber-500 text-slate-950 hover:bg-amber-400'
@@ -1204,7 +1416,7 @@ function MyKeepWorkspace() {
             }`}
           >
             <CloudUpload className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Salvar no Drive</span>
+            <span className="hidden md:inline">{t('Salvar no Drive', 'Save to Drive')}</span>
             {pendingSummaries.length > 0 && (
               <span className="tabular-nums">({pendingSummaries.length})</span>
             )}
@@ -1216,14 +1428,18 @@ function MyKeepWorkspace() {
             className="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
           >
             <Wand2 className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Organizar por tags</span>
-            <span className="lg:hidden">Organizar</span>
+            <span className="hidden xl:inline">{t('Organizar por tags', 'Organize by tags')}</span>
+            <span className="xl:hidden">{t('Organizar', 'Organize')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setLayoutMode((m) => (m === 'grid' ? 'list' : 'grid'))}
-            title={layoutMode === 'grid' ? 'Visualização em lista' : 'Visualização em grade'}
+            title={
+              layoutMode === 'grid'
+                ? t('Visualização em lista', 'List view')
+                : t('Visualização em grade', 'Grid view')
+            }
             className="hidden md:inline-flex p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/5"
           >
             {layoutMode === 'grid' ? (
@@ -1233,10 +1449,12 @@ function MyKeepWorkspace() {
             )}
           </button>
 
+          {languageSwitcher}
+
           <button
             type="button"
             onClick={() => setDarkMode((d) => !d)}
-            title="Alternar tema claro/escuro"
+            title={t('Alternar tema claro/escuro', 'Toggle light/dark theme')}
             className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/5"
           >
             {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -1245,7 +1463,9 @@ function MyKeepWorkspace() {
           <button
             type="button"
             onClick={() => void handleLogout()}
-            title={`Sair (${user.email || user.displayName || 'Conta'})`}
+            title={`${t('Sair', 'Sign out')} (${
+              user.email || user.displayName || t('Conta', 'Account')
+            })`}
             className="p-2 rounded-lg text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-white/5"
           >
             <LogOut className="w-4 h-4" />
@@ -1269,7 +1489,7 @@ function MyKeepWorkspace() {
             onClick={handleRequestRefreshDrive}
             className="underline font-semibold hover:opacity-80"
           >
-            Tentar novamente
+            {t('Tentar novamente', 'Try again')}
           </button>
         </div>
       )}
@@ -1305,7 +1525,7 @@ function MyKeepWorkspace() {
             >
               <span className="inline-flex items-center gap-3">
                 <StickyNote className="w-4 h-4" />
-                Notas
+                {t('Notas', 'Notes')}
               </span>
               <span className="text-xs text-slate-400 tabular-nums">{activeNotesCount}</span>
             </button>
@@ -1325,7 +1545,7 @@ function MyKeepWorkspace() {
             >
               <span className="inline-flex items-center gap-3">
                 <Bell className="w-4 h-4" />
-                Lembretes
+                {t('Lembretes', 'Reminders')}
               </span>
               <span
                 className={`text-xs tabular-nums ${
@@ -1365,7 +1585,7 @@ function MyKeepWorkspace() {
               <button
                 type="button"
                 onClick={() => setAddingQuickTag((v) => !v)}
-                title="Criar nova tag"
+                title={t('Criar nova tag', 'Create new tag')}
                 className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
               >
                 {addingQuickTag ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
@@ -1378,7 +1598,7 @@ function MyKeepWorkspace() {
                   type="text"
                   value={quickTagInput}
                   onChange={(e) => setQuickTagInput(e.target.value)}
-                  placeholder="nova-tag"
+                  placeholder={t('nova-tag', 'new-tag')}
                   autoFocus
                   className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-900 dark:text-slate-100 focus:outline-none"
                 />
@@ -1386,32 +1606,34 @@ function MyKeepWorkspace() {
                   type="submit"
                   className="px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
                 >
-                  Criar
+                  {t('Criar', 'Add')}
                 </button>
               </form>
             )}
 
             <div className="space-y-0.5">
-              {tagCounts.map((t) => (
+              {tagCounts.map((tagItem) => (
                 <button
-                  key={t.name}
+                  key={tagItem.name}
                   type="button"
                   onClick={() => {
                     setActiveView('tag');
-                    setSelectedTag(t.name);
+                    setSelectedTag(tagItem.name);
                     setMobileMenuOpen(false);
                   }}
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors ${
-                    activeView === 'tag' && selectedTag === t.name
+                    activeView === 'tag' && selectedTag === tagItem.name
                       ? 'bg-amber-500/12 text-amber-900 dark:text-amber-300 font-medium'
                       : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
                   <span className="inline-flex items-center gap-2.5 truncate">
                     <Hash className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                    <span className="truncate">{t.name}</span>
+                    <span className="truncate">{tagItem.name}</span>
                   </span>
-                  <span className="text-xs text-slate-400 tabular-nums shrink-0">{t.count}</span>
+                  <span className="text-xs text-slate-400 tabular-nums shrink-0">
+                    {tagItem.count}
+                  </span>
                 </button>
               ))}
             </div>
@@ -1431,7 +1653,7 @@ function MyKeepWorkspace() {
                 }`}
               >
                 <Archive className="w-4 h-4" />
-                Arquivo
+                {t('Arquivo', 'Archive')}
               </button>
 
               <button
@@ -1448,7 +1670,7 @@ function MyKeepWorkspace() {
                 }`}
               >
                 <Trash2 className="w-4 h-4" />
-                Lixeira
+                {t('Lixeira', 'Trash')}
               </button>
             </div>
           </nav>
@@ -1465,7 +1687,7 @@ function MyKeepWorkspace() {
                   type="button"
                   onClick={handleRequestRefreshDrive}
                   disabled={dataLoading || !isOnline}
-                  title="Recarregar do Google Drive"
+                  title={t('Recarregar do Google Drive', 'Reload from Google Drive')}
                   className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-40"
                 >
                   <RefreshCw className={`w-3 h-3 ${dataLoading ? 'animate-spin' : ''}`} />
@@ -1473,11 +1695,13 @@ function MyKeepWorkspace() {
               </div>
               <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-snug">
                 {lastSyncedAt
-                  ? `Último envio: ${new Date(lastSyncedAt).toLocaleTimeString('pt-BR', {
+                  ? `${t('Último envio:', 'Last saved:')} ${new Date(
+                      lastSyncedAt
+                    ).toLocaleTimeString(locale, {
                       hour: '2-digit',
                       minute: '2-digit',
                     })}`
-                  : 'Pasta MyKeep ainda não criada'}
+                  : t('Pasta MyKeep ainda não criada', 'MyKeep folder not created yet')}
               </p>
               {driveFolderId && (
                 <a
@@ -1487,7 +1711,7 @@ function MyKeepWorkspace() {
                   className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:underline"
                 >
                   <FolderOpen className="w-3 h-3" />
-                  Abrir pasta MyKeep
+                  {t('Abrir pasta MyKeep', 'Open MyKeep folder')}
                   <ExternalLink className="w-2.5 h-2.5" />
                 </a>
               )}
@@ -1495,12 +1719,16 @@ function MyKeepWorkspace() {
 
             <PWAInstallButton
               variant="sidebar"
-              onInstalled={() => showToast('MyKeep instalado neste dispositivo!')}
+              onInstalled={() =>
+                showToast(
+                  t('MyKeep instalado neste dispositivo!', 'MyKeep installed on this device!')
+                )
+              }
             />
 
             <div className="px-2 pt-1">
               <p className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">
-                {user.displayName || 'Usuário'}
+                {user.displayName || t('Usuário', 'User')}
               </p>
               <p className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
                 {user.email}
@@ -1518,13 +1746,14 @@ function MyKeepWorkspace() {
               notesCount={activeNotesCount}
               onSaveTagRule={async (rule) => {
                 if (!uid) return;
+                const slug = normalizeTagSlug(rule.name);
                 applyLocalMutation(
                   (curr) => ({
                     tagRules: upsertTagRuleInList(curr.tagRules, uid, rule).rules,
                   }),
-                  `Regra #${normalizeTagSlug(rule.name)} atualizada`
+                  t(`Regra #${slug} atualizada`, `Rule #${slug} updated`)
                 );
-                showToast(`Regra #${normalizeTagSlug(rule.name)} salva localmente.`);
+                showToast(t(`Regra #${slug} salva localmente.`, `Rule #${slug} saved locally.`));
               }}
               onDeleteTagRule={handleDeleteTagRule}
               onApplyRulesNow={handleApplyRulesNow}
@@ -1537,7 +1766,9 @@ function MyKeepWorkspace() {
                   {showFilters && (
                     <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] flex flex-wrap items-center gap-3 text-xs">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-slate-500 dark:text-slate-400">Tipo:</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {t('Tipo:', 'Type:')}
+                        </span>
                         <select
                           value={filterType}
                           onChange={(e) =>
@@ -1547,15 +1778,17 @@ function MyKeepWorkspace() {
                           }
                           className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-800 dark:text-slate-200"
                         >
-                          <option value="all">Todas</option>
-                          <option value="text">Texto</option>
+                          <option value="all">{t('Todas', 'All')}</option>
+                          <option value="text">{t('Texto', 'Text')}</option>
                           <option value="checklist">Checklists</option>
-                          <option value="reminder">Com lembrete</option>
+                          <option value="reminder">{t('Com lembrete', 'With reminder')}</option>
                         </select>
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        <span className="text-slate-500 dark:text-slate-400">Autor:</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {t('Autor:', 'Author:')}
+                        </span>
                         <select
                           value={filterAuthor}
                           onChange={(e) =>
@@ -1563,16 +1796,20 @@ function MyKeepWorkspace() {
                           }
                           className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-800 dark:text-slate-200"
                         >
-                          <option value="all">Todos</option>
-                          <option value="user">Você</option>
+                          <option value="all">{t('Todos', 'All')}</option>
+                          <option value="user">{t('Você', 'You')}</option>
                           <option value="claude">Claude</option>
                           <option value="antigravity">Antigravity</option>
-                          <option value="ai-organizer">Auto-organizador</option>
+                          <option value="ai-organizer">
+                            {t('Auto-organizador', 'Auto-organizer')}
+                          </option>
                         </select>
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        <span className="text-slate-500 dark:text-slate-400">Cor:</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {t('Cor:', 'Color:')}
+                        </span>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -1583,14 +1820,14 @@ function MyKeepWorkspace() {
                                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                           >
-                            Todas
+                            {t('Todas', 'All')}
                           </button>
                           {NOTE_COLORS.map((c) => (
                             <button
                               key={c.id}
                               type="button"
                               onClick={() => setFilterColor(c.id)}
-                              title={c.label}
+                              title={colorLabel(c.id)}
                               className={`w-4 h-4 rounded-full border ${c.swatch} ${
                                 filterColor === c.id ? 'ring-2 ring-amber-500 scale-110' : ''
                               }`}
@@ -1600,7 +1837,9 @@ function MyKeepWorkspace() {
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        <span className="text-slate-500 dark:text-slate-400">Ordenar:</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {t('Ordenar:', 'Sort:')}
+                        </span>
                         <select
                           value={sortBy}
                           onChange={(e) =>
@@ -1608,9 +1847,9 @@ function MyKeepWorkspace() {
                           }
                           className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-800 dark:text-slate-200"
                         >
-                          <option value="newest">Mais recentes</option>
-                          <option value="oldest">Mais antigas</option>
-                          <option value="title">Título (A–Z)</option>
+                          <option value="newest">{t('Mais recentes', 'Newest')}</option>
+                          <option value="oldest">{t('Mais antigas', 'Oldest')}</option>
+                          <option value="title">{t('Título (A–Z)', 'Title (A–Z)')}</option>
                         </select>
                       </div>
 
@@ -1625,7 +1864,7 @@ function MyKeepWorkspace() {
                           }}
                           className="ml-auto text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap"
                         >
-                          Limpar filtros
+                          {t('Limpar filtros', 'Clear filters')}
                         </button>
                       )}
                     </div>
@@ -1635,9 +1874,14 @@ function MyKeepWorkspace() {
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
                       <span className="tabular-nums">
                         {filteredNotes.length}{' '}
-                        {filteredNotes.length === 1 ? 'nota exibida' : 'notas exibidas'}
+                        {filteredNotes.length === 1
+                          ? t('nota exibida', 'note shown')
+                          : t('notas exibidas', 'notes shown')}
                         {activeView === 'reminders' && overdueRemindersCount > 0
-                          ? ` · ${overdueRemindersCount} atrasado(s)`
+                          ? t(
+                              ` · ${overdueRemindersCount} atrasado(s)`,
+                              ` · ${overdueRemindersCount} overdue`
+                            )
                           : ''}
                       </span>
                       <div className="flex items-center gap-4">
@@ -1648,19 +1892,24 @@ function MyKeepWorkspace() {
                           className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 font-medium whitespace-nowrap disabled:opacity-40"
                         >
                           <HardDrive className="w-3.5 h-3.5" />
-                          Salvar .md no Drive
+                          {t('Salvar .md no Drive', 'Save .md to Drive')}
                         </button>
                         <button
                           type="button"
                           onClick={() => {
-                            const md = notesBundleToMarkdown(filteredNotes, viewTitle);
+                            const md = notesBundleToMarkdown(filteredNotes, viewTitle, lang);
                             downloadMarkdownFile(`mykeep-${viewTitle}`, md);
-                            showToast(`${filteredNotes.length} nota(s) exportada(s) em Markdown.`);
+                            showToast(
+                              t(
+                                `${filteredNotes.length} nota(s) exportada(s) em Markdown.`,
+                                `${filteredNotes.length} note(s) exported as Markdown.`
+                              )
+                            );
                           }}
                           className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 font-medium whitespace-nowrap"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          Baixar .md
+                          {t('Baixar .md', 'Download .md')}
                         </button>
                       </div>
                     </div>
@@ -1689,20 +1938,31 @@ function MyKeepWorkspace() {
                 <div className="max-w-md mx-auto text-center py-16 space-y-3">
                   <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                     {searchQuery || activeFilterCount > 0
-                      ? 'Nenhuma nota encontrada com os filtros atuais.'
+                      ? t(
+                          'Nenhuma nota encontrada com os filtros atuais.',
+                          'No notes match your current filters.'
+                        )
                       : activeView === 'trash'
-                      ? 'A lixeira está vazia.'
+                      ? t('A lixeira está vazia.', 'Trash is empty.')
                       : activeView === 'archive'
-                      ? 'Nenhuma nota arquivada.'
+                      ? t('Nenhuma nota arquivada.', 'No archived notes.')
                       : activeView === 'reminders'
-                      ? 'Nenhum lembrete agendado.'
+                      ? t('Nenhum lembrete agendado.', 'No scheduled reminders.')
                       : activeView === 'tag' && selectedTag
-                      ? `Nenhuma nota com a tag #${selectedTag} ainda.`
-                      : 'Nenhuma nota salva na sua pasta MyKeep do Google Drive ainda.'}
+                      ? t(
+                          `Nenhuma nota com a tag #${selectedTag} ainda.`,
+                          `No notes with #${selectedTag} yet.`
+                        )
+                      : t(
+                          'Nenhuma nota salva na sua pasta MyKeep do Google Drive ainda.',
+                          'No notes saved in your Google Drive MyKeep folder yet.'
+                        )}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Crie sua primeira nota acima e depois clique em &quot;Salvar no Drive&quot; para
-                    gravar na pasta MyKeep do seu Google Drive.
+                    {t(
+                      'Crie sua primeira nota acima e depois clique em "Salvar no Drive" para gravar na pasta MyKeep do seu Google Drive.',
+                      'Create your first note above and click "Save to Drive" to store it in your Google Drive MyKeep folder.'
+                    )}
                   </p>
                 </div>
               ) : (
@@ -1710,7 +1970,7 @@ function MyKeepWorkspace() {
                   {pinnedNotes.length > 0 && (
                     <section className="space-y-3">
                       <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 pl-1">
-                        Fixadas
+                        {t('Fixadas', 'Pinned')}
                       </h2>
                       <div
                         className={
@@ -1735,35 +1995,60 @@ function MyKeepWorkspace() {
                                 handleUpdateNote(
                                   n.id,
                                   { pinned: !n.pinned },
-                                  `${!n.pinned ? 'Fixou' : 'Desfixou'}: "${n.title || 'Sem título'}"`
+                                  !n.pinned
+                                    ? t(
+                                        `Fixou: "${n.title || untitledLabel}"`,
+                                        `Pinned: "${n.title || untitledLabel}"`
+                                      )
+                                    : t(
+                                        `Desfixou: "${n.title || untitledLabel}"`,
+                                        `Unpinned: "${n.title || untitledLabel}"`
+                                      )
                                 )
                               }
                               onChangeColor={(n, c) =>
                                 handleUpdateNote(
                                   n.id,
                                   { color: c },
-                                  `Cor alterada em "${n.title || 'Sem título'}"`
+                                  t(
+                                    `Cor alterada em "${n.title || untitledLabel}"`,
+                                    `Color updated on "${n.title || untitledLabel}"`
+                                  )
                                 )
                               }
                               onToggleArchive={(n) =>
                                 handleUpdateNote(
                                   n.id,
                                   { archived: !n.archived, pinned: false },
-                                  `${!n.archived ? 'Arquivou' : 'Desarquivou'}: "${n.title || 'Sem título'}"`
+                                  !n.archived
+                                    ? t(
+                                        `Arquivou: "${n.title || untitledLabel}"`,
+                                        `Archived: "${n.title || untitledLabel}"`
+                                      )
+                                    : t(
+                                        `Desarquivou: "${n.title || untitledLabel}"`,
+                                        `Unarchived: "${n.title || untitledLabel}"`
+                                      )
                                 )
                               }
                               onTrash={(n) =>
                                 handleUpdateNote(
                                   n.id,
                                   { trashed: true, pinned: false },
-                                  `Moveu para a lixeira: "${n.title || 'Sem título'}"`
+                                  t(
+                                    `Moveu para a lixeira: "${n.title || untitledLabel}"`,
+                                    `Moved to trash: "${n.title || untitledLabel}"`
+                                  )
                                 )
                               }
                               onRestore={(n) =>
                                 handleUpdateNote(
                                   n.id,
                                   { trashed: false },
-                                  `Restaurou: "${n.title || 'Sem título'}"`
+                                  t(
+                                    `Restaurou: "${n.title || untitledLabel}"`,
+                                    `Restored: "${n.title || untitledLabel}"`
+                                  )
                                 )
                               }
                               onDeleteForever={handleDeleteNoteForever}
@@ -1775,7 +2060,10 @@ function MyKeepWorkspace() {
                                       c.id === itemId ? { ...c, done: !c.done } : c
                                     ),
                                   },
-                                  `Checklist atualizado em "${n.title || 'Sem título'}"`
+                                  t(
+                                    `Checklist atualizado em "${n.title || untitledLabel}"`,
+                                    `Checklist updated on "${n.title || untitledLabel}"`
+                                  )
                                 )
                               }
                             />
@@ -1789,7 +2077,7 @@ function MyKeepWorkspace() {
                     <section className="space-y-3">
                       {pinnedNotes.length > 0 && (
                         <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 pl-1">
-                          Outras
+                          {t('Outras', 'Others')}
                         </h2>
                       )}
                       <div
@@ -1815,35 +2103,60 @@ function MyKeepWorkspace() {
                                 handleUpdateNote(
                                   n.id,
                                   { pinned: !n.pinned },
-                                  `${!n.pinned ? 'Fixou' : 'Desfixou'}: "${n.title || 'Sem título'}"`
+                                  !n.pinned
+                                    ? t(
+                                        `Fixou: "${n.title || untitledLabel}"`,
+                                        `Pinned: "${n.title || untitledLabel}"`
+                                      )
+                                    : t(
+                                        `Desfixou: "${n.title || untitledLabel}"`,
+                                        `Unpinned: "${n.title || untitledLabel}"`
+                                      )
                                 )
                               }
                               onChangeColor={(n, c) =>
                                 handleUpdateNote(
                                   n.id,
                                   { color: c },
-                                  `Cor alterada em "${n.title || 'Sem título'}"`
+                                  t(
+                                    `Cor alterada em "${n.title || untitledLabel}"`,
+                                    `Color updated on "${n.title || untitledLabel}"`
+                                  )
                                 )
                               }
                               onToggleArchive={(n) =>
                                 handleUpdateNote(
                                   n.id,
                                   { archived: !n.archived, pinned: false },
-                                  `${!n.archived ? 'Arquivou' : 'Desarquivou'}: "${n.title || 'Sem título'}"`
+                                  !n.archived
+                                    ? t(
+                                        `Arquivou: "${n.title || untitledLabel}"`,
+                                        `Archived: "${n.title || untitledLabel}"`
+                                      )
+                                    : t(
+                                        `Desarquivou: "${n.title || untitledLabel}"`,
+                                        `Unarchived: "${n.title || untitledLabel}"`
+                                      )
                                 )
                               }
                               onTrash={(n) =>
                                 handleUpdateNote(
                                   n.id,
                                   { trashed: true, pinned: false },
-                                  `Moveu para a lixeira: "${n.title || 'Sem título'}"`
+                                  t(
+                                    `Moveu para a lixeira: "${n.title || untitledLabel}"`,
+                                    `Moved to trash: "${n.title || untitledLabel}"`
+                                  )
                                 )
                               }
                               onRestore={(n) =>
                                 handleUpdateNote(
                                   n.id,
                                   { trashed: false },
-                                  `Restaurou: "${n.title || 'Sem título'}"`
+                                  t(
+                                    `Restaurou: "${n.title || untitledLabel}"`,
+                                    `Restored: "${n.title || untitledLabel}"`
+                                  )
                                 )
                               }
                               onDeleteForever={handleDeleteNoteForever}
@@ -1855,7 +2168,10 @@ function MyKeepWorkspace() {
                                       c.id === itemId ? { ...c, done: !c.done } : c
                                     ),
                                   },
-                                  `Checklist atualizado em "${n.title || 'Sem título'}"`
+                                  t(
+                                    `Checklist atualizado em "${n.title || untitledLabel}"`,
+                                    `Checklist updated on "${n.title || untitledLabel}"`
+                                  )
                                 )
                               }
                             />
@@ -1880,16 +2196,22 @@ function MyKeepWorkspace() {
           handleUpdateNote(
             noteId,
             patch,
-            `Editou nota: "${patch.title || editingNote?.title || 'Sem título'}"`
+            t(
+              `Editou nota: "${patch.title || editingNote?.title || untitledLabel}"`,
+              `Edited note: "${patch.title || editingNote?.title || untitledLabel}"`
+            )
           );
         }}
         onTrash={async (note) => {
           handleUpdateNote(
             note.id,
             { trashed: true, pinned: false },
-            `Moveu para a lixeira: "${note.title || 'Sem título'}"`
+            t(
+              `Moveu para a lixeira: "${note.title || untitledLabel}"`,
+              `Moved to trash: "${note.title || untitledLabel}"`
+            )
           );
-          showToast('Nota movida para a lixeira.');
+          showToast(t('Nota movida para a lixeira.', 'Note moved to trash.'));
         }}
       />
 
@@ -1924,7 +2246,9 @@ function MyKeepWorkspace() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <MyKeepWorkspace />
+      <LanguageProvider>
+        <MyKeepWorkspace />
+      </LanguageProvider>
     </ErrorBoundary>
   );
 }

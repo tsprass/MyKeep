@@ -15,7 +15,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  getEditorLabel,
   getNoteColorClass,
   NOTE_COLORS,
   normalizeTagSlug,
@@ -25,6 +24,7 @@ import {
   type TagRule,
 } from '../types';
 import { requestSingleNoteAutoTag } from '../lib/apiClient';
+import { useI18n } from '../lib/i18n';
 import {
   downloadMarkdownFile,
   formatReminderLabel,
@@ -60,6 +60,7 @@ export function NoteModal({
   onSave,
   onTrash,
 }: NoteModalProps) {
+  const { lang, t, colorLabel, editorLabel } = useI18n();
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [isChecklist, setIsChecklist] = useState(false);
@@ -154,7 +155,11 @@ export function NoteModal({
       if (suggestion.pinned) setPinned(true);
       setAiNote(suggestion.reason);
     } catch (error) {
-      setAiNote(error instanceof Error ? error.message : 'Erro ao sugerir tags.');
+      setAiNote(
+        error instanceof Error
+          ? error.message
+          : t('Erro ao sugerir tags.', 'Failed to suggest tags.')
+      );
     } finally {
       setAutoTagging(false);
     }
@@ -203,14 +208,14 @@ export function NoteModal({
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Título"
+              placeholder={t('Título', 'Title')}
               maxLength={200}
               className="flex-1 bg-transparent text-lg font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
             />
             <button
               type="button"
               onClick={() => setPinned((p) => !p)}
-              title={pinned ? 'Desafixar' : 'Fixar nota'}
+              title={pinned ? t('Desafixar', 'Unpin') : t('Fixar nota', 'Pin note')}
               className={`p-2 rounded-lg transition-colors ${
                 pinned
                   ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10'
@@ -270,7 +275,7 @@ export function NoteModal({
                       handleAddCheckItem();
                     }
                   }}
-                  placeholder="Novo item..."
+                  placeholder={t('Novo item...', 'New item...')}
                   className="flex-1 bg-transparent text-sm text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none"
                 />
               </div>
@@ -279,7 +284,7 @@ export function NoteModal({
             <textarea
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Escreva sua nota..."
+              placeholder={t('Escreva sua nota...', 'Write your note...')}
               rows={7}
               className="w-full bg-transparent text-sm text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none resize-y leading-relaxed"
             />
@@ -291,11 +296,11 @@ export function NoteModal({
               {reminderAt && (
                 <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400 tabular-nums">
                   <Bell className="w-3 h-3" />
-                  <span>{formatReminderLabel(reminderAt).text}</span>
+                  <span>{formatReminderLabel(reminderAt, lang).text}</span>
                   <button
                     type="button"
                     onClick={() => setReminderAt(null)}
-                    aria-label="Remover lembrete"
+                    aria-label={t('Remover lembrete', 'Remove reminder')}
                     className="text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                   >
                     <X className="w-3 h-3" />
@@ -330,7 +335,7 @@ export function NoteModal({
                 }}
                 className="px-2.5 py-1 rounded-md bg-black/5 dark:bg-white/5 text-slate-700 dark:text-slate-300"
               >
-                Hoje 18:00
+                {t('Hoje 18:00', 'Today 6:00 PM')}
               </button>
               <button
                 type="button"
@@ -343,7 +348,7 @@ export function NoteModal({
                 }}
                 className="px-2.5 py-1 rounded-md bg-black/5 dark:bg-white/5 text-slate-700 dark:text-slate-300"
               >
-                Amanhã 09:00
+                {t('Amanhã 09:00', 'Tomorrow 9:00 AM')}
               </button>
               <input
                 type="datetime-local"
@@ -370,7 +375,7 @@ export function NoteModal({
                       handleAddTag(tagInput);
                     }
                   }}
-                  placeholder="Adicionar tag (Enter)"
+                  placeholder={t('Adicionar tag (Enter)', 'Add tag (Enter)')}
                   className="flex-1 bg-transparent text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none py-1"
                 />
                 <button
@@ -378,7 +383,7 @@ export function NoteModal({
                   onClick={() => handleAddTag(tagInput)}
                   className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap shrink-0"
                 >
-                  Adicionar
+                  {t('Adicionar', 'Add')}
                 </button>
               </div>
               {tagRules.length > 0 && (
@@ -407,7 +412,7 @@ export function NoteModal({
                   key={c.id}
                   type="button"
                   onClick={() => setColor(c.id)}
-                  title={c.label}
+                  title={colorLabel(c.id)}
                   className={`w-6 h-6 rounded-full border ${c.swatch} ${
                     color === c.id ? 'ring-2 ring-amber-500 scale-110' : ''
                   }`}
@@ -419,7 +424,8 @@ export function NoteModal({
           {aiNote && <p className="text-xs text-amber-700 dark:text-amber-400">{aiNote}</p>}
 
           <p className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-            Última edição por {getEditorLabel(note.lastEditedBy)} · ID: <span className="font-mono">{note.id}</span>
+            {t('Última edição por', 'Last edited by')} {editorLabel(note.lastEditedBy)} · ID:{' '}
+            <span className="font-mono">{note.id}</span>
           </p>
         </div>
 
@@ -428,7 +434,11 @@ export function NoteModal({
             <button
               type="button"
               onClick={handleConvertChecklist}
-              title={isChecklist ? 'Converter para texto' : 'Converter para lista'}
+              title={
+                isChecklist
+                  ? t('Converter para texto', 'Convert to text')
+                  : t('Converter para lista', 'Convert to checklist')
+              }
               className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/5"
             >
               <CheckSquare className="w-4 h-4" />
@@ -440,7 +450,7 @@ export function NoteModal({
                 setShowColors(false);
                 setShowTagPicker(false);
               }}
-              title="Definir lembrete"
+              title={t('Definir lembrete', 'Set reminder')}
               className={`p-2 rounded-lg transition-colors ${
                 reminderAt
                   ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10'
@@ -456,7 +466,7 @@ export function NoteModal({
                 setShowTagPicker(false);
                 setShowReminder(false);
               }}
-              title="Alterar cor"
+              title={t('Alterar cor', 'Change color')}
               className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/5"
             >
               <Palette className="w-4 h-4" />
@@ -468,7 +478,7 @@ export function NoteModal({
                 setShowColors(false);
                 setShowReminder(false);
               }}
-              title="Gerenciar tags"
+              title={t('Gerenciar tags', 'Manage tags')}
               className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/5"
             >
               <Hash className="w-4 h-4" />
@@ -488,9 +498,9 @@ export function NoteModal({
                   archived,
                   reminderAt,
                 };
-                downloadMarkdownFile(title || note.id, noteToMarkdown(draft));
+                downloadMarkdownFile(title || note.id, noteToMarkdown(draft, lang));
               }}
-              title="Exportar nota em Markdown (.md)"
+              title={t('Exportar nota em Markdown (.md)', 'Export note as Markdown (.md)')}
               className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/5"
             >
               <Download className="w-4 h-4" />
@@ -511,7 +521,7 @@ export function NoteModal({
             <button
               type="button"
               onClick={() => setArchived((a) => !a)}
-              title={archived ? 'Desarquivar' : 'Arquivar'}
+              title={archived ? t('Desarquivar', 'Unarchive') : t('Arquivar', 'Archive')}
               className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/5"
             >
               {archived ? (
@@ -526,7 +536,7 @@ export function NoteModal({
                 await onTrash(note);
                 onClose();
               }}
-              title="Mover para lixeira"
+              title={t('Mover para lixeira', 'Move to trash')}
               className="p-2 rounded-lg text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-black/5 dark:hover:bg-white/5"
             >
               <Trash2 className="w-4 h-4" />
@@ -539,7 +549,7 @@ export function NoteModal({
               onClick={onClose}
               className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg whitespace-nowrap shrink-0"
             >
-              Fechar
+              {t('Fechar', 'Close')}
             </button>
             <button
               type="button"
@@ -547,7 +557,7 @@ export function NoteModal({
               disabled={saving}
               className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 whitespace-nowrap shrink-0 disabled:opacity-50"
             >
-              {saving ? 'Salvando...' : 'Salvar alterações'}
+              {saving ? t('Salvando...', 'Saving...') : t('Salvar alterações', 'Save changes')}
             </button>
           </div>
         </div>

@@ -20,6 +20,7 @@ import {
   type TagRule,
 } from '../types';
 import { requestSingleNoteAutoTag } from '../lib/apiClient';
+import { useI18n } from '../lib/i18n';
 import { formatReminderLabel, toDatetimeLocalValue } from '../lib/markdownExport';
 
 interface NoteComposerProps {
@@ -38,6 +39,7 @@ interface NoteComposerProps {
 }
 
 export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerProps) {
+  const { lang, t, colorLabel } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -140,7 +142,11 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
       if (suggestion.pinned) setPinned(true);
       setHint(suggestion.reason);
     } catch (error) {
-      setHint(error instanceof Error ? error.message : 'Não foi possível sugerir tags.');
+      setHint(
+        error instanceof Error
+          ? error.message
+          : t('Não foi possível sugerir tags.', 'Could not suggest tags.')
+      );
     } finally {
       setAutoTagging(false);
     }
@@ -209,7 +215,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
               onClick={() => setExpanded(true)}
               className="flex-1 text-left text-sm text-slate-500 dark:text-slate-400 font-medium cursor-text"
             >
-              Criar uma nota...
+              {t('Criar uma nota...', 'Take a note...')}
             </button>
             <button
               type="button"
@@ -217,7 +223,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                 setIsChecklist(true);
                 setExpanded(true);
               }}
-              title="Nova lista de verificação"
+              title={t('Nova lista de verificação', 'New checklist')}
               className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
             >
               <CheckSquare className="w-4 h-4" />
@@ -230,14 +236,14 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Título"
+                placeholder={t('Título', 'Title')}
                 maxLength={200}
                 className="flex-1 bg-transparent text-base font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setPinned((p) => !p)}
-                title={pinned ? 'Desafixar nota' : 'Fixar nota'}
+                title={pinned ? t('Desafixar nota', 'Unpin note') : t('Fixar nota', 'Pin note')}
                 className={`p-2 rounded-lg transition-colors ${
                   pinned
                     ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10'
@@ -301,7 +307,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                         handleAddChecklistItem();
                       }
                     }}
-                    placeholder="Adicionar item à lista (Enter)"
+                    placeholder={t('Adicionar item à lista (Enter)', 'Add checklist item (Enter)')}
                     className="flex-1 bg-transparent text-sm text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
                   />
                 </div>
@@ -310,7 +316,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
               <textarea
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                placeholder="Escreva uma nota..."
+                placeholder={t('Escreva uma nota...', 'Write a note...')}
                 rows={3}
                 autoFocus
                 className="w-full bg-transparent text-sm text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none leading-relaxed"
@@ -323,11 +329,11 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                 {reminderAt && (
                   <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400 tabular-nums">
                     <Bell className="w-3 h-3" />
-                    <span>{formatReminderLabel(reminderAt).text}</span>
+                    <span>{formatReminderLabel(reminderAt, lang).text}</span>
                     <button
                       type="button"
                       onClick={() => setReminderAt(null)}
-                      aria-label="Remover lembrete"
+                      aria-label={t('Remover lembrete', 'Remove reminder')}
                       className="text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                     >
                       <X className="w-3 h-3" />
@@ -340,7 +346,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                     <button
                       type="button"
                       onClick={() => setTags((prev) => prev.filter((t) => t !== tag))}
-                      aria-label={`Remover tag ${tag}`}
+                      aria-label={`${t('Remover tag', 'Remove tag')} ${tag}`}
                       className="text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                     >
                       <X className="w-3 h-3" />
@@ -357,21 +363,21 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                   onClick={() => setReminderPreset(2)}
                   className="px-2.5 py-1 rounded-md bg-black/5 dark:bg-white/5 text-slate-700 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/10"
                 >
-                  Em 2 horas
+                  {t('Em 2 horas', 'In 2 hours')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setReminderPreset(0, 18)}
                   className="px-2.5 py-1 rounded-md bg-black/5 dark:bg-white/5 text-slate-700 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/10"
                 >
-                  Hoje 18:00
+                  {t('Hoje 18:00', 'Today 6:00 PM')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setReminderPreset(24, 9)}
                   className="px-2.5 py-1 rounded-md bg-black/5 dark:bg-white/5 text-slate-700 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/10"
                 >
-                  Amanhã 09:00
+                  {t('Amanhã 09:00', 'Tomorrow 9:00 AM')}
                 </button>
                 <input
                   type="datetime-local"
@@ -398,7 +404,10 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                         handleAddTag(tagInput);
                       }
                     }}
-                    placeholder="Digite uma tag e pressione Enter..."
+                    placeholder={t(
+                      'Digite uma tag e pressione Enter...',
+                      'Type a tag and press Enter...'
+                    )}
                     className="flex-1 bg-transparent text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none py-1"
                   />
                   <button
@@ -406,7 +415,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                     onClick={() => handleAddTag(tagInput)}
                     className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap shrink-0"
                   >
-                    Adicionar
+                    {t('Adicionar', 'Add')}
                   </button>
                 </div>
                 {tagRules.length > 0 && (
@@ -436,7 +445,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                     key={c.id}
                     type="button"
                     onClick={() => setColor(c.id)}
-                    title={c.label}
+                    title={colorLabel(c.id)}
                     className={`w-6 h-6 rounded-full border transition-transform ${c.swatch} ${
                       color === c.id ? 'ring-2 ring-amber-500 scale-110' : 'hover:scale-105'
                     }`}
@@ -454,7 +463,11 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                 <button
                   type="button"
                   onClick={() => setIsChecklist((v) => !v)}
-                  title={isChecklist ? 'Converter para texto' : 'Lista de verificação'}
+                  title={
+                    isChecklist
+                      ? t('Converter para texto', 'Switch to text note')
+                      : t('Lista de verificação', 'Checklist')
+                  }
                   className={`p-2 rounded-lg transition-colors ${
                     isChecklist
                       ? 'bg-black/10 dark:bg-white/10 text-slate-900 dark:text-slate-100'
@@ -470,7 +483,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                     setShowColors(false);
                     setShowTagInput(false);
                   }}
-                  title="Definir lembrete"
+                  title={t('Definir lembrete', 'Set reminder')}
                   className={`p-2 rounded-lg transition-colors ${
                     reminderAt
                       ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10'
@@ -486,7 +499,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                     setShowTagInput(false);
                     setShowReminder(false);
                   }}
-                  title="Cor da nota"
+                  title={t('Cor da nota', 'Note color')}
                   className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                 >
                   <Palette className="w-4 h-4" />
@@ -498,7 +511,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                     setShowColors(false);
                     setShowReminder(false);
                   }}
-                  title="Adicionar tags"
+                  title={t('Adicionar tags', 'Add tags')}
                   className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                 >
                   <Hash className="w-4 h-4" />
@@ -507,7 +520,10 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                   type="button"
                   onClick={handleAutoTag}
                   disabled={autoTagging}
-                  title="Sugerir tags e cor automaticamente com IA"
+                  title={t(
+                    'Sugerir tags e cor automaticamente com IA',
+                    'Auto-suggest tags and color with AI'
+                  )}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   {autoTagging ? (
@@ -525,7 +541,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                   onClick={reset}
                   className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
-                  Cancelar
+                  {t('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="button"
@@ -533,7 +549,7 @@ export function NoteComposer({ defaultTag, tagRules, onCreate }: NoteComposerPro
                   disabled={saving}
                   className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
-                  {saving ? 'Salvando...' : 'Salvar'}
+                  {saving ? t('Salvando...', 'Saving...') : t('Salvar', 'Save')}
                 </button>
               </div>
             </div>

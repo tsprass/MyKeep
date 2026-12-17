@@ -9,12 +9,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  getEditorLabel,
   getNoteColorClass,
   NOTE_COLORS,
   type Note,
   type NoteColor,
 } from '../types';
+import { useI18n } from '../lib/i18n';
 import { formatReminderLabel } from '../lib/markdownExport';
 
 interface NoteCardProps {
@@ -30,9 +30,9 @@ interface NoteCardProps {
   onToggleCheckItem: (note: Note, itemId: string) => void;
 }
 
-function formatShortTime(ms: number): string {
+function formatShortTime(ms: number, locale: string): string {
   try {
-    return new Intl.DateTimeFormat('pt-BR', {
+    return new Intl.DateTimeFormat(locale, {
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
@@ -55,6 +55,7 @@ export function NoteCard({
   onDeleteForever,
   onToggleCheckItem,
 }: NoteCardProps) {
+  const { lang, locale, t, colorLabel, editorLabel } = useI18n();
   const [showColors, setShowColors] = useState(false);
 
   return (
@@ -72,7 +73,7 @@ export function NoteCard({
             e.stopPropagation();
             onTogglePin(note);
           }}
-          title={note.pinned ? 'Desafixar' : 'Fixar nota'}
+          title={note.pinned ? t('Desafixar', 'Unpin') : t('Fixar nota', 'Pin note')}
           className={`absolute top-3 right-3 p-1.5 rounded-lg transition-opacity ${
             note.pinned
               ? 'opacity-100 text-amber-600 dark:text-amber-400'
@@ -116,7 +117,7 @@ export function NoteCard({
           ))}
           {note.checklist.length > 8 && (
             <li className="text-xs text-slate-400 dark:text-slate-500 pl-5 tabular-nums">
-              +{note.checklist.length - 8} itens
+              +{note.checklist.length - 8} {t('itens', 'more')}
             </li>
           )}
         </ul>
@@ -130,7 +131,7 @@ export function NoteCard({
 
       {/* Reminder indicator (clean text with icon, never hue-only) */}
       {note.reminderAt && (() => {
-        const rem = formatReminderLabel(note.reminderAt);
+        const rem = formatReminderLabel(note.reminderAt, lang);
         return (
           <div
             className={`flex items-center gap-1.5 text-xs mb-2 tabular-nums font-medium ${
@@ -169,11 +170,11 @@ export function NoteCard({
       {/* Quiet metadata footer + hover actions */}
       <div className="flex items-center justify-between gap-2 pt-2 border-t border-black/5 dark:border-white/5">
         <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate tabular-nums">
-          <span>{getEditorLabel(note.lastEditedBy)}</span>
+          <span>{editorLabel(note.lastEditedBy)}</span>
           <span aria-hidden="true" className="mx-1.5">
             ·
           </span>
-          <span>{formatShortTime(note.updatedAt)}</span>
+          <span>{formatShortTime(note.updatedAt, locale)}</span>
         </div>
 
         <div
@@ -185,7 +186,7 @@ export function NoteCard({
               <button
                 type="button"
                 onClick={() => onRestore(note)}
-                title="Restaurar nota"
+                title={t('Restaurar nota', 'Restore note')}
                 className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-black/5 dark:hover:bg-white/5"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -193,7 +194,7 @@ export function NoteCard({
               <button
                 type="button"
                 onClick={() => onDeleteForever(note)}
-                title="Excluir permanentemente"
+                title={t('Excluir permanentemente', 'Delete permanently')}
                 className="p-1.5 rounded-md text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -205,7 +206,7 @@ export function NoteCard({
                 <button
                   type="button"
                   onClick={() => setShowColors((v) => !v)}
-                  title="Alterar cor"
+                  title={t('Alterar cor', 'Change color')}
                   className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-black/5 dark:hover:bg-white/5"
                 >
                   <Palette className="w-3.5 h-3.5" />
@@ -220,7 +221,7 @@ export function NoteCard({
                           onChangeColor(note, c.id);
                           setShowColors(false);
                         }}
-                        title={c.label}
+                        title={colorLabel(c.id)}
                         className={`w-5 h-5 rounded-full border ${c.swatch} ${
                           note.color === c.id ? 'ring-2 ring-amber-500' : ''
                         }`}
@@ -233,7 +234,7 @@ export function NoteCard({
               <button
                 type="button"
                 onClick={() => onToggleArchive(note)}
-                title={note.archived ? 'Desarquivar' : 'Arquivar'}
+                title={note.archived ? t('Desarquivar', 'Unarchive') : t('Arquivar', 'Archive')}
                 className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-black/5 dark:hover:bg-white/5"
               >
                 {note.archived ? (
@@ -246,7 +247,7 @@ export function NoteCard({
               <button
                 type="button"
                 onClick={() => onTrash(note)}
-                title="Mover para a lixeira"
+                title={t('Mover para a lixeira', 'Move to trash')}
                 className="p-1.5 rounded-md text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-black/5 dark:hover:bg-white/5"
               >
                 <Trash2 className="w-3.5 h-3.5" />

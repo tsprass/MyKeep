@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Check, Loader2, Wand2, X } from 'lucide-react';
 import type { Note, OrganizeResponse, TagRule } from '../types';
-import { NOTE_COLORS } from '../types';
 import { requestAiOrganization } from '../lib/apiClient';
+import { useI18n } from '../lib/i18n';
 
 interface OrganizeModalProps {
   open: boolean;
@@ -19,6 +19,7 @@ export function OrganizeModal({
   onClose,
   onApply,
 }: OrganizeModalProps) {
+  const { t, colorLabel } = useI18n();
   const [instruction, setInstruction] = useState('');
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -38,7 +39,9 @@ export function OrganizeModal({
       setPlan(result);
       setSelectedIds(new Set(result.proposals.map((p) => p.noteId)));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao analisar notas.');
+      setError(
+        err instanceof Error ? err.message : t('Erro ao analisar notas.', 'Failed to analyze notes.')
+      );
     } finally {
       setLoading(false);
     }
@@ -53,7 +56,11 @@ export function OrganizeModal({
       setInstruction('');
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao aplicar alterações.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Falha ao aplicar alterações.', 'Failed to apply changes.')
+      );
     } finally {
       setApplying(false);
     }
@@ -80,10 +87,11 @@ export function OrganizeModal({
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Organização automática por tags
+              {t('Organização automática por tags', 'Auto-organize by tags')}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-              {activeCount} notas ativas · {tagRules.length} regras de tags configuradas
+              {activeCount} {t('notas ativas', 'active notes')} · {tagRules.length}{' '}
+              {t('regras de tags configuradas', 'tag rules configured')}
             </p>
           </div>
           <button
@@ -101,7 +109,7 @@ export function OrganizeModal({
               htmlFor="org-instruction"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Instrução adicional (opcional)
+              {t('Instrução adicional (opcional)', 'Additional instruction (optional)')}
             </label>
             <div className="flex gap-2">
               <input
@@ -112,7 +120,10 @@ export function OrganizeModal({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleAnalyze();
                 }}
-                placeholder="Ex: Fixe notas com prazos, classifique compras em #pessoal..."
+                placeholder={t(
+                  'Ex: Fixe notas com prazos, classifique compras em #pessoal...',
+                  'e.g. Pin notes with deadlines, tag shopping under #personal...'
+                )}
                 className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
               />
               <button
@@ -126,7 +137,7 @@ export function OrganizeModal({
                 ) : (
                   <Wand2 className="w-4 h-4" />
                 )}
-                {loading ? 'Analisando...' : 'Analisar notas'}
+                {loading ? t('Analisando...', 'Analyzing...') : t('Analisar notas', 'Analyze notes')}
               </button>
             </div>
           </div>
@@ -144,7 +155,7 @@ export function OrganizeModal({
               {plan.newTagRules.length > 0 && (
                 <div className="space-y-1.5">
                   <h3 className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                    Novas regras de tags sugeridas
+                    {t('Novas regras de tags sugeridas', 'Suggested new tag rules')}
                   </h3>
                   <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
                     {plan.newTagRules.map((r) => (
@@ -158,8 +169,8 @@ export function OrganizeModal({
                           </span>
                         </div>
                         <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          Cor: {NOTE_COLORS.find((c) => c.id === r.autoColor)?.label || 'Papel'}
-                          {r.autoPin ? ' · Auto-fixar' : ''}
+                          {t('Cor', 'Color')}: {colorLabel(r.autoColor)}
+                          {r.autoPin ? ` · ${t('Auto-fixar', 'Auto-pin')}` : ''}
                         </span>
                       </div>
                     ))}
@@ -169,13 +180,17 @@ export function OrganizeModal({
 
               {plan.proposals.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                  Nenhuma alteração pendente — todas as notas ativas já seguem suas regras de tags.
+                  {t(
+                    'Nenhuma alteração pendente — todas as notas ativas já seguem suas regras de tags.',
+                    'No pending changes — all active notes already match your tag rules.'
+                  )}
                 </p>
               ) : (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-medium text-slate-700 dark:text-slate-300">
-                      Alterações propostas ({selectedIds.size}/{plan.proposals.length})
+                      {t('Alterações propostas', 'Proposed changes')} ({selectedIds.size}/
+                      {plan.proposals.length})
                     </span>
                     <button
                       type="button"
@@ -189,8 +204,8 @@ export function OrganizeModal({
                       className="text-amber-700 dark:text-amber-400 hover:underline"
                     >
                       {selectedIds.size === plan.proposals.length
-                        ? 'Desmarcar tudo'
-                        : 'Selecionar tudo'}
+                        ? t('Desmarcar tudo', 'Deselect all')
+                        : t('Selecionar tudo', 'Select all')}
                     </button>
                   </div>
 
@@ -214,12 +229,13 @@ export function OrganizeModal({
                                 {p.suggestedTitle || p.originalTitle}
                               </span>
                               <span className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-                                {NOTE_COLORS.find((c) => c.id === p.suggestedColor)?.label}
-                                {p.suggestedPinned ? ' · Fixada' : ''}
+                                {colorLabel(p.suggestedColor)}
+                                {p.suggestedPinned ? ` · ${t('Fixada', 'Pinned')}` : ''}
                               </span>
                             </div>
                             <div className="text-xs text-amber-700 dark:text-amber-400 font-medium">
-                              {p.finalTags.map((t) => `#${t}`).join(' · ') || 'Sem tags'}
+                              {p.finalTags.map((tg) => `#${tg}`).join(' · ') ||
+                                t('Sem tags', 'No tags')}
                             </div>
                             <p className="text-xs text-slate-500 dark:text-slate-400">{p.reason}</p>
                           </div>
@@ -239,7 +255,7 @@ export function OrganizeModal({
             onClick={onClose}
             className="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg whitespace-nowrap shrink-0"
           >
-            Fechar
+            {t('Fechar', 'Close')}
           </button>
           {plan && (selectedIds.size > 0 || plan.newTagRules.length > 0) && (
             <button
@@ -253,7 +269,9 @@ export function OrganizeModal({
               ) : (
                 <Check className="w-3.5 h-3.5" />
               )}
-              {applying ? 'Aplicando...' : 'Aplicar organização'}
+              {applying
+                ? t('Aplicando...', 'Applying...')
+                : t('Aplicar organização', 'Apply organization')}
             </button>
           )}
         </div>

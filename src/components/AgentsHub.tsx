@@ -9,7 +9,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  getEditorLabel,
   NOTE_COLORS,
   normalizeTagSlug,
   sanitizeKeywords,
@@ -24,6 +23,7 @@ import {
   runMcpTestCommand,
   type AgentTokenInfo,
 } from '../lib/apiClient';
+import { useI18n } from '../lib/i18n';
 
 interface AgentsHubProps {
   tagRules: TagRule[];
@@ -49,6 +49,7 @@ export function AgentsHub({
   onDeleteTagRule,
   onApplyRulesNow,
 }: AgentsHubProps) {
+  const { locale, t, colorLabel, editorLabel } = useI18n();
   const [tokens, setTokens] = useState<AgentTokenInfo[]>([]);
   const [appUrl, setAppUrl] = useState<string>(window.location.origin);
   const [newTokenLabel, setNewTokenLabel] = useState('');
@@ -126,7 +127,9 @@ export function AgentsHub({
     try {
       await onSaveTagRule({
         name: slug,
-        description: ruleDesc.trim() || `Organizar notas relacionadas a #${slug}`,
+        description:
+          ruleDesc.trim() ||
+          t(`Organizar notas relacionadas a #${slug}`, `Organize notes related to #${slug}`),
         keywords: sanitizeKeywords(ruleKeywords),
         autoColor: ruleColor,
         autoPin: rulePin,
@@ -174,12 +177,18 @@ export function AgentsHub({
             arguments: {
               title:
                 testAgent === 'antigravity'
-                  ? 'Checklist criado pelo Antigravity'
-                  : 'Resumo criado pelo Claude',
+                  ? t('Checklist criado pelo Antigravity', 'Checklist created by Antigravity')
+                  : t('Resumo criado pelo Claude', 'Summary created by Claude'),
               isChecklist: true,
               checklist: [
-                { text: 'Revisar notas sem tags', done: false },
-                { text: 'Confirmar sincronização com Firestore', done: true },
+                {
+                  text: t('Revisar notas sem tags', 'Review untagged notes'),
+                  done: false,
+                },
+                {
+                  text: t('Confirmar envio ao Google Drive', 'Confirm sync to Google Drive'),
+                  done: true,
+                },
               ],
               tags: ['trabalho'],
               agent: testAgent,
@@ -194,8 +203,10 @@ export function AgentsHub({
           params: {
             name: 'organize_notes_by_tags',
             arguments: {
-              instruction:
+              instruction: t(
                 'Garanta que todas as notas ativas recebam tags coerentes e cores das regras.',
+                'Ensure all active notes receive matching tags and rule colors.'
+              ),
             },
           },
         };
@@ -206,7 +217,12 @@ export function AgentsHub({
     } catch (error) {
       setTestOutput(
         JSON.stringify(
-          { error: error instanceof Error ? error.message : 'Erro ao executar teste MCP' },
+          {
+            error:
+              error instanceof Error
+                ? error.message
+                : t('Erro ao executar teste MCP', 'Failed to run MCP test'),
+          },
           null,
           2
         )
@@ -216,7 +232,7 @@ export function AgentsHub({
     }
   };
 
-  const displayToken = justCreatedToken || 'SEU_TOKEN_KPR_AQUI';
+  const displayToken = justCreatedToken || t('SEU_TOKEN_KPR_AQUI', 'YOUR_KPR_TOKEN_HERE');
 
   const claudeConfig = JSON.stringify(
     {
@@ -280,15 +296,18 @@ curl -X POST "${appUrl}/api/v1/organize" \\
             Claude & Antigravity
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Conecte seus agentes via protocolo MCP ou REST API para ler, editar e organizar suas{' '}
+            {t(
+              'Conecte seus agentes via protocolo MCP ou REST API para ler, editar e organizar suas',
+              'Connect your agents via MCP or REST API to read, edit, and organize your'
+            )}{' '}
             <span className="tabular-nums font-medium text-slate-800 dark:text-slate-200">
               {notesCount}
             </span>{' '}
-            notas em tempo real.
+            {t('notas em tempo real.', 'notes in real time.')}
           </p>
         </div>
         <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
-          Endpoint MCP: {appUrl}/mcp
+          {t('Endpoint MCP:', 'MCP Endpoint:')} {appUrl}/mcp
         </div>
       </div>
 
@@ -297,10 +316,13 @@ curl -X POST "${appUrl}/api/v1/organize" \\
         <div className="lg:col-span-5 bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Tokens de acesso para agentes
+              {t('Tokens de acesso para agentes', 'Agent access tokens')}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Cada token autoriza leitura, edição e auto-organização na sua conta.
+              {t(
+                'Cada token autoriza leitura, edição e auto-organização na sua conta.',
+                'Each token authorizes reading, editing, and auto-organizing in your workspace.'
+              )}
             </p>
           </div>
 
@@ -336,7 +358,9 @@ curl -X POST "${appUrl}/api/v1/organize" \\
                 value={newTokenLabel}
                 onChange={(e) => setNewTokenLabel(e.target.value)}
                 placeholder={
-                  newTokenAgent === 'claude' ? 'Ex: Claude Desktop' : 'Ex: Antigravity IDE'
+                  newTokenAgent === 'claude'
+                    ? t('Ex: Claude Desktop', 'e.g. Claude Desktop')
+                    : t('Ex: Antigravity IDE', 'e.g. Antigravity IDE')
                 }
                 maxLength={60}
                 className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
@@ -347,7 +371,7 @@ curl -X POST "${appUrl}/api/v1/organize" \\
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <KeyRound className="w-3.5 h-3.5" />
-                Gerar token
+                {t('Gerar token', 'Generate token')}
               </button>
             </div>
           </form>
@@ -356,7 +380,10 @@ curl -X POST "${appUrl}/api/v1/organize" \\
             <div className="p-3 rounded-lg border border-amber-300/80 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-amber-900 dark:text-amber-300">
-                  Copie seu novo token agora (exibido apenas uma vez)
+                  {t(
+                    'Copie seu novo token agora (exibido apenas uma vez)',
+                    'Copy your new token now (shown only once)'
+                  )}
                 </span>
                 <button
                   type="button"
@@ -368,7 +395,7 @@ curl -X POST "${appUrl}/api/v1/organize" \\
                   ) : (
                     <Copy className="w-3.5 h-3.5" />
                   )}
-                  {copiedId === 'token' ? 'Copiado' : 'Copiar'}
+                  {copiedId === 'token' ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
                 </button>
               </div>
               <code className="block text-[11px] font-mono break-all text-slate-800 dark:text-slate-200 bg-white/80 dark:bg-black/30 p-2 rounded">
@@ -379,11 +406,14 @@ curl -X POST "${appUrl}/api/v1/organize" \\
 
           <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <h3 className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Tokens ativos ({tokens.length})
+              {t('Tokens ativos', 'Active tokens')} ({tokens.length})
             </h3>
             {tokens.length === 0 ? (
               <p className="text-xs text-slate-400 dark:text-slate-500">
-                Nenhum token criado ainda. Gere um acima para conectar Claude ou Antigravity.
+                {t(
+                  'Nenhum token criado ainda. Gere um acima para conectar Claude ou Antigravity.',
+                  'No tokens created yet. Generate one above to connect Claude or Antigravity.'
+                )}
               </p>
             ) : (
               <ul className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -400,7 +430,7 @@ curl -X POST "${appUrl}/api/v1/organize" \\
                     <button
                       type="button"
                       onClick={() => handleRevoke(tok.id)}
-                      title="Revogar token"
+                      title={t('Revogar token', 'Revoke token')}
                       className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -448,7 +478,9 @@ curl -X POST "${appUrl}/api/v1/organize" \\
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              {copiedId === 'snippet' ? 'Copiado' : 'Copiar configuração'}
+              {copiedId === 'snippet'
+                ? t('Copiado', 'Copied')
+                : t('Copiar configuração', 'Copy config')}
             </button>
           </div>
 
@@ -457,7 +489,7 @@ curl -X POST "${appUrl}/api/v1/organize" \\
           </pre>
 
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Ferramentas MCP expostas:{' '}
+            {t('Ferramentas MCP expostas:', 'Exposed MCP tools:')}{' '}
             <span className="font-mono text-slate-700 dark:text-slate-300">
               list_notes · get_note · create_note · update_note · delete_note · list_tags ·
               upsert_tag_rule · organize_notes_by_tags
@@ -471,11 +503,13 @@ curl -X POST "${appUrl}/api/v1/organize" \\
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Testar comando MCP ao vivo
+              {t('Testar comando MCP ao vivo', 'Test live MCP command')}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Execute chamadas JSON-RPC reais como Claude ou Antigravity e veja as notas atualizarem
-              no Firestore imediatamente.
+              {t(
+                'Execute chamadas JSON-RPC reais como Claude ou Antigravity e veja as notas atualizarem no workspace imediatamente.',
+                'Run real JSON-RPC calls as Claude or Antigravity and see your notes update immediately.'
+              )}
             </p>
           </div>
 
@@ -483,11 +517,11 @@ curl -X POST "${appUrl}/api/v1/organize" \\
             <select
               value={testAgent}
               onChange={(e) => setTestAgent(e.target.value as 'claude' | 'antigravity')}
-              aria-label="Selecionar agente"
+              aria-label={t('Selecionar agente', 'Select agent')}
               className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-800 dark:text-slate-200"
             >
-              <option value="claude">Como Claude</option>
-              <option value="antigravity">Como Antigravity</option>
+              <option value="claude">{t('Como Claude', 'As Claude')}</option>
+              <option value="antigravity">{t('Como Antigravity', 'As Antigravity')}</option>
             </select>
 
             <select
@@ -501,13 +535,17 @@ curl -X POST "${appUrl}/api/v1/organize" \\
                     | 'organize_notes_by_tags'
                 )
               }
-              aria-label="Selecionar ferramenta MCP"
+              aria-label={t('Selecionar ferramenta MCP', 'Select MCP tool')}
               className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-800 dark:text-slate-200"
             >
               <option value="organize_notes_by_tags">organize_notes_by_tags</option>
-              <option value="create_note">create_note (criar checklist)</option>
+              <option value="create_note">
+                create_note ({t('criar checklist', 'create checklist')})
+              </option>
               <option value="list_notes">list_notes</option>
-              <option value="tools/list">tools/list (inspecionar schema)</option>
+              <option value="tools/list">
+                tools/list ({t('inspecionar schema', 'inspect schema')})
+              </option>
             </select>
 
             <button
@@ -521,7 +559,7 @@ curl -X POST "${appUrl}/api/v1/organize" \\
               ) : (
                 <Play className="w-3.5 h-3.5" />
               )}
-              Executar MCP
+              {t('Executar MCP', 'Run MCP')}
             </button>
           </div>
         </div>
@@ -538,11 +576,13 @@ curl -X POST "${appUrl}/api/v1/organize" \\
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Regras de organização automática por tags
+              {t('Regras de organização automática por tags', 'Automatic tag organization rules')}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Defina palavras-chave, cor e fixação. Aplicadas automaticamente ao criar notas, pelo
-              Claude, pelo Antigravity e pelo Auto-organizador.
+              {t(
+                'Defina palavras-chave, cor e fixação. Aplicadas automaticamente ao criar notas, pelo Claude, pelo Antigravity e pelo Auto-organizador.',
+                'Set keywords, color, and pinning. Automatically applied when creating notes or via Claude, Antigravity, and Auto-organizer.'
+              )}
             </p>
           </div>
           <button
@@ -556,52 +596,53 @@ curl -X POST "${appUrl}/api/v1/organize" \\
             ) : (
               <Play className="w-3.5 h-3.5" />
             )}
-            Aplicar regras agora
+            {t('Aplicar regras agora', 'Apply rules now')}
           </button>
         </div>
 
         <form onSubmit={handleCreateRule} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           <div className="md:col-span-2 space-y-1">
-            <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              Tag
-            </label>
+            <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Tag</label>
             <input
               type="text"
               value={ruleName}
               onChange={(e) => setRuleName(e.target.value)}
-              placeholder="ex: financas"
+              placeholder={t('ex: financas', 'e.g. finance')}
               maxLength={40}
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-900 dark:text-slate-100"
             />
           </div>
           <div className="md:col-span-3 space-y-1">
             <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              Palavras-chave (separadas por vírgula)
+              {t('Palavras-chave (separadas por vírgula)', 'Keywords (comma-separated)')}
             </label>
             <input
               type="text"
               value={ruleKeywords}
               onChange={(e) => setRuleKeywords(e.target.value)}
-              placeholder="fatura, boleto, pix, conta"
+              placeholder={t('fatura, boleto, pix, conta', 'invoice, bill, budget, tax')}
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-900 dark:text-slate-100"
             />
           </div>
           <div className="md:col-span-3 space-y-1">
             <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              Critério para IA / agentes
+              {t('Critério para IA / agentes', 'Criteria for AI / agents')}
             </label>
             <input
               type="text"
               value={ruleDesc}
               onChange={(e) => setRuleDesc(e.target.value)}
-              placeholder="Contas, faturas e orçamento mensal"
+              placeholder={t(
+                'Contas, faturas e orçamento mensal',
+                'Bills, invoices, and monthly budget'
+              )}
               maxLength={240}
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E1116] text-slate-900 dark:text-slate-100"
             />
           </div>
           <div className="md:col-span-2 space-y-1">
             <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              Cor automática
+              {t('Cor automática', 'Auto color')}
             </label>
             <select
               value={ruleColor}
@@ -610,7 +651,7 @@ curl -X POST "${appUrl}/api/v1/organize" \\
             >
               {NOTE_COLORS.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.label}
+                  {colorLabel(c.id)}
                 </option>
               ))}
             </select>
@@ -623,7 +664,7 @@ curl -X POST "${appUrl}/api/v1/organize" \\
                 onChange={(e) => setRulePin(e.target.checked)}
                 className="w-4 h-4 rounded accent-amber-600"
               />
-              Fixar
+              {t('Fixar', 'Pin')}
             </label>
             <button
               type="submit"
@@ -631,7 +672,7 @@ curl -X POST "${appUrl}/api/v1/organize" \\
               className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              Salvar
+              {t('Salvar', 'Save')}
             </button>
           </div>
         </form>
@@ -641,11 +682,11 @@ curl -X POST "${appUrl}/api/v1/organize" \\
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0E1116] text-slate-500 dark:text-slate-400">
                 <th className="py-2.5 px-3 font-medium">Tag</th>
-                <th className="py-2.5 px-3 font-medium">Palavras-chave</th>
-                <th className="py-2.5 px-3 font-medium">Critério</th>
-                <th className="py-2.5 px-3 font-medium">Cor</th>
-                <th className="py-2.5 px-3 font-medium">Fixar</th>
-                <th className="py-2.5 px-3 font-medium text-right">Ação</th>
+                <th className="py-2.5 px-3 font-medium">{t('Palavras-chave', 'Keywords')}</th>
+                <th className="py-2.5 px-3 font-medium">{t('Critério', 'Criteria')}</th>
+                <th className="py-2.5 px-3 font-medium">{t('Cor', 'Color')}</th>
+                <th className="py-2.5 px-3 font-medium">{t('Fixar', 'Pin')}</th>
+                <th className="py-2.5 px-3 font-medium text-right">{t('Ação', 'Action')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -671,17 +712,17 @@ curl -X POST "${appUrl}/api/v1/organize" \\
                             colorMeta?.swatch || ''
                           }`}
                         />
-                        {colorMeta?.label || 'Papel'}
+                        {colorLabel(rule.autoColor)}
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">
-                      {rule.autoPin ? 'Sim' : 'Não'}
+                      {rule.autoPin ? t('Sim', 'Yes') : t('Não', 'No')}
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       <button
                         type="button"
                         onClick={() => onDeleteTagRule(rule.id)}
-                        title="Remover regra"
+                        title={t('Remover regra', 'Remove rule')}
                         className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -693,7 +734,10 @@ curl -X POST "${appUrl}/api/v1/organize" \\
               {tagRules.length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-6 text-center text-slate-400">
-                    Nenhuma regra de tag configurada ainda.
+                    {t(
+                      'Nenhuma regra de tag configurada ainda.',
+                      'No tag rules configured yet.'
+                    )}
                   </td>
                 </tr>
               )}
@@ -705,12 +749,14 @@ curl -X POST "${appUrl}/api/v1/organize" \\
       {/* Section 4: Agent Activity Log */}
       <section className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Histórico recente de ações dos agentes
+          {t('Histórico recente de ações dos agentes', 'Recent agent activity')}
         </h2>
         {agentLogs.length === 0 ? (
           <p className="text-xs text-slate-400 dark:text-slate-500">
-            Quando Claude, Antigravity ou o Auto-organizador modificarem notas, cada ação aparecerá
-            aqui.
+            {t(
+              'Quando Claude, Antigravity ou o Auto-organizador modificarem notas, cada ação aparecerá aqui.',
+              'Whenever Claude, Antigravity, or the Auto-organizer modifies notes, each action will appear here.'
+            )}
           </p>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -721,14 +767,15 @@ curl -X POST "${appUrl}/api/v1/organize" \\
               >
                 <div className="min-w-0">
                   <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    {getEditorLabel(log.agent)}
+                    {editorLabel(log.agent)}
                   </span>
                   <span className="mx-1.5 text-slate-400">·</span>
                   <span className="text-slate-600 dark:text-slate-400">{log.summary}</span>
                 </div>
                 <div className="text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0 tabular-nums">
-                  {log.affectedCount} {log.affectedCount === 1 ? 'item' : 'itens'} ·{' '}
-                  {new Intl.DateTimeFormat('pt-BR', {
+                  {log.affectedCount}{' '}
+                  {log.affectedCount === 1 ? 'item' : t('itens', 'items')} ·{' '}
+                  {new Intl.DateTimeFormat(locale, {
                     day: '2-digit',
                     month: 'short',
                     hour: '2-digit',

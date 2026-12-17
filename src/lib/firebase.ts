@@ -14,39 +14,39 @@ export const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-for (const scope of SCOPES) {
-  provider.addScope(scope);
-}
-
 // Guard concurrent sign-in popup flow
 let isSigningIn = false;
 // Keep Google Drive OAuth access token strictly in memory (never in localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
 
 export function initAuth(
-  onAuthSuccess?: (user: User, accessToken: string) => void,
-  onAuthFailure?: () => void
+  onUserRestored?: (user: User, accessToken: string | null) => void,
+  onSignedOut?: () => void
 ) {
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthFailure?.();
-      }
-    } else {
+      onUserRestored?.(user, cachedAccessToken);
+    } else if (!isSigningIn) {
       cachedAccessToken = null;
-      onAuthFailure?.();
+      onSignedOut?.();
     }
   });
 }
 
-export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
+export async function googleSignIn(loginHint?: string | null): Promise<{
+  user: User;
+  accessToken: string;
+}> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const authProvider = new GoogleAuthProvider();
+    for (const scope of SCOPES) {
+      authProvider.addScope(scope);
+    }
+    if (loginHint) {
+      authProvider.setCustomParameters({ login_hint: loginHint });
+    }
+    const result = await signInWithPopup(auth, authProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('Não foi possível obter permissão de acesso ao Google Drive.');
