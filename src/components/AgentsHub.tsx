@@ -186,7 +186,7 @@ export function AgentsHub({
                   done: false,
                 },
                 {
-                  text: t('Confirmar envio ao Google Drive', 'Confirm sync to Google Drive'),
+                  text: t('Confirmar salvamento automático', 'Confirm automatic save'),
                   done: true,
                 },
               ],

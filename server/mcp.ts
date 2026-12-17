@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Response } from 'express';
 import type {
+  AgentLog,
   AgentSource,
   BridgeMutationEvent,
   ChecklistItem,
@@ -18,94 +19,206 @@ import {
   sanitizeTags,
 } from '../src/types.ts';
 import { organizeNotesWithAI } from './ai.ts';
+import { DEFAULT_WORKSPACE_ID } from './auth.ts';
+
+export interface WorkspaceFileData {
+  version: 1;
+  updatedAt: number;
+  notes: Note[];
+  tagRules: TagRule[];
+  agentLogs: AgentLog[];
+}
 
 interface UserWorkspaceState {
   notes: Note[];
   tagRules: TagRule[];
+  agentLogs: AgentLog[];
   pendingMutations: BridgeMutationEvent[];
   sseClients: Set<Response>;
   lastSyncedAt: number;
+  lastDiskMtimeMs: number;
 }
 
-interface PersistedWorkspaceEntry {
-  notes: Note[];
-  tagRules: TagRule[];
-  pendingMutations: BridgeMutationEvent[];
-  lastSyncedAt: number;
+const DEFAULT_DATA_DIR = path.resolve(process.cwd(), '.mykeep-data');
+const LEGACY_WORKSPACES_FILE = path.join(DEFAULT_DATA_DIR, 'bridge-workspaces.json');
+
+export function getWorkspaceStoragePath(): string {
+  const customDir = process.env.MYKEEP_DATA_DIR?.trim();
+  const dir = customDir ? path.resolve(customDir) : DEFAULT_DATA_DIR;
+  return path.join(dir, 'mykeep-workspace.json');
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.mykeep-data');
-const WORKSPACES_FILE = path.join(DATA_DIR, 'bridge-workspaces.json');
-
-function loadPersistedWorkspaces(): Map<string, UserWorkspaceState> {
-  const map = new Map<string, UserWorkspaceState>();
+function readWorkspaceFileFromDisk(): {
+  data: WorkspaceFileData;
+  mtimeMs: number;
+} | null {
+  const filePath = getWorkspaceStoragePath();
   try {
-    if (!fs.existsSync(WORKSPACES_FILE)) return map;
-    const raw = fs.readFileSync(WORKSPACES_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as Record<string, PersistedWorkspaceEntry>;
-    if (!parsed || typeof parsed !== 'object') return map;
-    for (const [uid, entry] of Object.entries(parsed)) {
-      if (!entry || typeof entry !== 'object') continue;
-      map.set(uid, {
-        notes: Array.isArray(entry.notes) ? entry.notes.slice(0, 250) : [],
-        tagRules: Array.isArray(entry.tagRules) ? entry.tagRules.slice(0, 100) : [],
-        pendingMutations: Array.isArray(entry.pendingMutations)
-          ? entry.pendingMutations.slice(-100)
-          : [],
-        sseClients: new Set(),
-        lastSyncedAt: typeof entry.lastSyncedAt === 'number' ? entry.lastSyncedAt : Date.now(),
-      });
-    }
-  } catch {
-    // Start fresh if file is missing or malformed
-  }
-  return map;
-}
-
-function savePersistedWorkspaces(map: Map<string, UserWorkspaceState>): void {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const out: Record<string, PersistedWorkspaceEntry> = {};
-    for (const [uid, ws] of map.entries()) {
-      out[uid] = {
-        notes: ws.notes,
-        tagRules: ws.tagRules,
-        pendingMutations: ws.pendingMutations,
-        lastSyncedAt: ws.lastSyncedAt,
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<WorkspaceFileData>;
+      return {
+        data: {
+          version: 1,
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : stat.mtimeMs,
+          notes: Array.isArray(parsed.notes) ? (parsed.notes as Note[]).slice(0, 500) : [],
+          tagRules: Array.isArray(parsed.tagRules)
+            ? (parsed.tagRules as TagRule[]).slice(0, 100)
+            : [],
+          agentLogs: Array.isArray(parsed.agentLogs)
+            ? (parsed.agentLogs as AgentLog[]).slice(0, 100)
+            : [],
+        },
+        mtimeMs: stat.mtimeMs,
       };
     }
-    fs.writeFileSync(WORKSPACES_FILE, JSON.stringify(out, null, 2), {
+
+    // One-time migration fallback from legacy bridge-workspaces.json
+    if (fs.existsSync(LEGACY_WORKSPACES_FILE)) {
+      const raw = fs.readFileSync(LEGACY_WORKSPACES_FILE, 'utf-8');
+      const parsed = JSON.parse(raw) as Record<
+        string,
+        { notes?: Note[]; tagRules?: TagRule[]; lastSyncedAt?: number }
+      >;
+      const firstEntry = parsed && typeof parsed === 'object' ? Object.values(parsed)[0] : null;
+      if (firstEntry) {
+        return {
+          data: {
+            version: 1,
+            updatedAt:
+              typeof firstEntry.lastSyncedAt === 'number' ? firstEntry.lastSyncedAt : Date.now(),
+            notes: Array.isArray(firstEntry.notes) ? firstEntry.notes.slice(0, 500) : [],
+            tagRules: Array.isArray(firstEntry.tagRules) ? firstEntry.tagRules.slice(0, 100) : [],
+            agentLogs: [],
+          },
+          mtimeMs: 0,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Could not read mykeep-workspace.json:', err);
+  }
+  return null;
+}
+
+function writeWorkspaceFileToDisk(ws: UserWorkspaceState): void {
+  const filePath = getWorkspaceStoragePath();
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const payload: WorkspaceFileData = {
+      version: 1,
+      updatedAt: ws.lastSyncedAt,
+      notes: ws.notes,
+      tagRules: ws.tagRules,
+      agentLogs: ws.agentLogs,
+    };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), {
       encoding: 'utf-8',
       mode: 0o600,
     });
+    ws.lastDiskMtimeMs = fs.statSync(filePath).mtimeMs;
   } catch (err) {
-    console.warn('Could not persist MCP workspace cache:', err);
+    console.warn('Could not persist mykeep-workspace.json:', err);
   }
 }
 
-const workspaces = loadPersistedWorkspaces();
+const workspaces = new Map<string, UserWorkspaceState>();
 
-function getOrCreateWorkspace(uid: string): UserWorkspaceState {
-  let ws = workspaces.get(uid);
+function getOrCreateWorkspace(uid: string = DEFAULT_WORKSPACE_ID): UserWorkspaceState {
+  const key = DEFAULT_WORKSPACE_ID;
+  void uid;
+  let ws = workspaces.get(key);
+  const filePath = getWorkspaceStoragePath();
+
   if (!ws) {
+    const loaded = readWorkspaceFileFromDisk();
     ws = {
-      notes: [],
-      tagRules: [],
+      notes: loaded?.data.notes ?? [],
+      tagRules: loaded?.data.tagRules ?? [],
+      agentLogs: loaded?.data.agentLogs ?? [],
       pendingMutations: [],
       sseClients: new Set(),
-      lastSyncedAt: Date.now(),
+      lastSyncedAt: loaded?.data.updatedAt ?? Date.now(),
+      lastDiskMtimeMs: loaded?.mtimeMs ?? 0,
     };
-    workspaces.set(uid, ws);
+    workspaces.set(key, ws);
+    return ws;
   }
+
+  // Reload if file on disk was modified externally (e.g. Google Drive for Desktop sync)
+  try {
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      if (stat.mtimeMs > ws.lastDiskMtimeMs + 50) {
+        const loaded = readWorkspaceFileFromDisk();
+        if (loaded) {
+          ws.notes = loaded.data.notes;
+          ws.tagRules = loaded.data.tagRules;
+          ws.agentLogs = loaded.data.agentLogs;
+          ws.lastSyncedAt = loaded.data.updatedAt;
+          ws.lastDiskMtimeMs = loaded.mtimeMs;
+        }
+      }
+    }
+  } catch {
+    // Ignore transient stat error during external sync
+  }
+
   return ws;
 }
 
-export function syncUserWorkspace(uid: string, notes: Note[], tagRules: TagRule[]): void {
+export function getFullWorkspaceData(uid: string = DEFAULT_WORKSPACE_ID): {
+  data: WorkspaceFileData;
+  storagePath: string;
+} {
   const ws = getOrCreateWorkspace(uid);
-  ws.notes = notes.slice(0, 250);
+  return {
+    data: {
+      version: 1,
+      updatedAt: ws.lastSyncedAt,
+      notes: ws.notes,
+      tagRules: ws.tagRules,
+      agentLogs: ws.agentLogs,
+    },
+    storagePath: getWorkspaceStoragePath(),
+  };
+}
+
+export function syncUserWorkspace(
+  uid: string,
+  notes: Note[],
+  tagRules: TagRule[],
+  agentLogs?: AgentLog[]
+): { savedAt: number; pendingMutations: BridgeMutationEvent[] } {
+  const ws = getOrCreateWorkspace(uid);
+  // Preserve notes created by unacknowledged MCP mutations so a browser save
+  // never clobbers notes that Claude just created seconds ago.
+  const mergedNotes = new Map<string, Note>();
+  for (const n of notes.slice(0, 500)) {
+    mergedNotes.set(n.id, n);
+  }
+  for (const mut of ws.pendingMutations) {
+    if ((mut.type === 'create_note' || mut.type === 'update_note') && mut.payload.note) {
+      const pendingNote = mut.payload.note as Note;
+      if (pendingNote && typeof pendingNote.id === 'string') {
+        mergedNotes.set(pendingNote.id, pendingNote);
+      }
+    }
+  }
+  ws.notes = Array.from(mergedNotes.values())
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 500);
   ws.tagRules = tagRules.slice(0, 100);
+  if (Array.isArray(agentLogs)) {
+    ws.agentLogs = agentLogs.slice(0, 100);
+  }
   ws.lastSyncedAt = Date.now();
-  savePersistedWorkspaces(workspaces);
+  writeWorkspaceFileToDisk(ws);
+  return {
+    savedAt: ws.lastSyncedAt,
+    pendingMutations: [...ws.pendingMutations],
+  };
 }
 
 export function registerSseClient(uid: string, res: Response): () => void {
@@ -125,7 +238,6 @@ export function acknowledgeMutations(uid: string, mutationIds: string[]): void {
   const ws = getOrCreateWorkspace(uid);
   const idSet = new Set(mutationIds);
   ws.pendingMutations = ws.pendingMutations.filter((m) => !idSet.has(m.mutationId));
-  savePersistedWorkspaces(workspaces);
 }
 
 function emitMutation(uid: string, event: BridgeMutationEvent): void {
@@ -134,7 +246,19 @@ function emitMutation(uid: string, event: BridgeMutationEvent): void {
   if (ws.pendingMutations.length > 100) {
     ws.pendingMutations.shift();
   }
-  savePersistedWorkspaces(workspaces);
+  const logEntry: AgentLog = {
+    id: makeSafeId('log'),
+    ownerId: DEFAULT_WORKSPACE_ID,
+    agent: event.agent,
+    action: event.type,
+    summary: event.summary,
+    affectedCount: 1,
+    createdAt: event.createdAt || Date.now(),
+  };
+  ws.agentLogs = [logEntry, ...ws.agentLogs].slice(0, 100);
+  ws.lastSyncedAt = Date.now();
+  writeWorkspaceFileToDisk(ws);
+
   const payload = `event: mutation\ndata: ${JSON.stringify(event)}\n\n`;
   for (const client of ws.sseClients) {
     try {
@@ -150,6 +274,7 @@ export function getWorkspaceSnapshot(uid: string): {
   tagRules: TagRule[];
   connectedClients: number;
   lastSyncedAt: number;
+  storagePath: string;
 } {
   const ws = getOrCreateWorkspace(uid);
   return {
@@ -157,6 +282,7 @@ export function getWorkspaceSnapshot(uid: string): {
     tagRules: ws.tagRules,
     connectedClients: ws.sseClients.size,
     lastSyncedAt: ws.lastSyncedAt,
+    storagePath: getWorkspaceStoragePath(),
   };
 }
 
@@ -616,6 +742,50 @@ const MCP_TOOLS = [
     },
   },
   {
+    name: 'batch_create_notes',
+    description:
+      'Cria várias notas de uma única vez no MyKeep (ideal para importar ou adicionar várias notas sem múltiplos comandos). Opcionalmente ignora títulos já existentes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        notes: {
+          type: 'array',
+          description: 'Lista de notas a criar (até 50 por chamada).',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              content: { type: 'string' },
+              isChecklist: { type: 'boolean' },
+              checklist: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    text: { type: 'string' },
+                    done: { type: 'boolean' },
+                  },
+                },
+              },
+              tags: { type: 'array', items: { type: 'string' } },
+              color: {
+                type: 'string',
+                enum: ['default', 'butter', 'sage', 'sky', 'blush', 'lavender', 'sand'],
+              },
+              pinned: { type: 'boolean' },
+              reminderAt: { type: ['string', 'number', 'null'] },
+            },
+          },
+        },
+        skipExistingTitles: {
+          type: 'boolean',
+          description: 'Se true, pula notas cujo título (case-insensitive) já existe.',
+        },
+      },
+      required: ['notes'],
+    },
+  },
+  {
     name: 'list_tags',
     description: 'Lista todas as tags configuradas com contagem de notas e regras de automação.',
     inputSchema: { type: 'object', properties: {} },
@@ -794,6 +964,38 @@ export async function handleMcpRequest(
         case 'create_note':
           data = agentCreateNote(uid, args, agentType);
           break;
+        case 'batch_create_notes': {
+          const items = Array.isArray(args.notes)
+            ? (args.notes as Array<Record<string, unknown>>).slice(0, 50)
+            : [];
+          const skipExisting = Boolean(args.skipExistingTitles);
+          const existingTitles = new Set(
+            getOrCreateWorkspace(uid)
+              .notes.filter((n) => !n.trashed)
+              .map((n) => n.title.trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const created: Note[] = [];
+          const skipped: string[] = [];
+          for (const item of items) {
+            const titleKey =
+              typeof item?.title === 'string' ? item.title.trim().toLowerCase() : '';
+            if (skipExisting && titleKey && existingTitles.has(titleKey)) {
+              skipped.push(String(item.title));
+              continue;
+            }
+            const note = agentCreateNote(uid, item || {}, agentType);
+            created.push(note);
+            if (titleKey) existingTitles.add(titleKey);
+          }
+          data = {
+            createdCount: created.length,
+            skippedCount: skipped.length,
+            skippedTitles: skipped,
+            notes: created,
+          };
+          break;
+        }
         case 'update_note': {
           const noteId = String(args.id || '');
           const updated = agentUpdateNote(uid, noteId, args, agentType);

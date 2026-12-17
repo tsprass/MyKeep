@@ -1,33 +1,36 @@
 # MyKeep — Guide for Claude & Agents
 
-MyKeep is a Google Keep-style notes PWA (bilingual PT / EN) with checklists, reminders, color coding, tag automation, Google Drive storage, and a built-in HTTP MCP server + REST API.
+MyKeep is a **100% Firebase-free, zero-login** Google Keep-style notes PWA (bilingual PT / EN) with checklists, reminders, color coding, tag automation, direct file storage (`mykeep-workspace.json`), and a built-in MCP server + REST API.
 
 ## Running Locally
 
 ```bash
-npm install
+npm install --legacy-peer-deps
 npm run dev
 ```
 
-- Opens at **`http://localhost:3000`** (use `localhost`, not `127.0.0.1`, so Firebase Google Sign-In works).
+- Opens immediately at **`http://localhost:3000`** with **no login screen and no Firebase**.
 - Server entry point: `server.ts` (Express + Vite middleware on port 3000).
 
-## Where Notes Live
+## Where Notes Live (Direct Automatic Persistence)
 
-1. **Google Drive (source of truth)**: `MyKeep/mykeep-workspace.json` in the signed-in user's Google Drive (`drive.file` scope — the app only touches its own `MyKeep` folder and always asks confirmation before writing/deleting in Drive).
-2. **Browser offline cache**: `localStorage` per user (`src/lib/driveStore.ts`), synced to the local Express bridge while open.
-3. **Local MCP bridge cache**: `.mykeep-data/bridge-workspaces.json` (gitignored, mode `0600`). Survives server restarts so Claude can read notes and queue new notes/edits even before the browser tab is opened. When the user opens `http://localhost:3000`, queued mutations appear immediately and can be saved to Google Drive with one click (**Salvar no Drive / Save to Drive**).
+1. **Primary workspace file (`mykeep-workspace.json`)**:
+   - Stored in `MYKEEP_DATA_DIR` (if set in `.env`), or `.mykeep-data/mykeep-workspace.json` by default.
+   - **Google Drive for Desktop tip (Windows)**: Set `MYKEEP_DATA_DIR="G:\\My Drive\\MyKeep"` in `.env` so both MyKeep and Claude read/write **directly** to `G:\My Drive\MyKeep\mykeep-workspace.json` — Google Drive for Desktop syncs it automatically with zero OAuth, zero Firebase, and zero confirmation clicks!
+   - The server also watches file `mtimeMs` so external syncs are picked up automatically.
+2. **Browser offline cache**: `localStorage` (`src/lib/workspaceStore.ts`) — edits made offline auto-sync when back online.
+3. **Every MCP edit saves directly to `mykeep-workspace.json`** AND pushes live updates to any open MyKeep browser tab via SSE (`/api/bridge/stream`).
 
 ## Connecting Claude via MCP
 
 - **Endpoint**: `POST http://localhost:3000/mcp` (JSON-RPC 2.0 over HTTP)
 - **Auth header**: `Authorization: Bearer kpr_...`
 - **Generating a token**: Open `http://localhost:3000` → sidebar **Claude & Antigravity** → create a token.
-- **Persistence**: Hashed tokens (SHA-256 only, never plaintext) are stored in `.mykeep-data/agent-tokens.json` (gitignored), so tokens **persist across server restarts**.
+- **Persistence**: Hashed tokens (SHA-256 only, never plaintext) are stored locally in `.mykeep-data/agent-tokens.json` (gitignored, mode `0600`), so tokens **persist across server restarts** and are never synced to Drive.
 
-### Claude Desktop Config (`claude_desktop_config.json`) — Recommended for Windows/Mac App
+### Claude Desktop / Duet Config (`claude_desktop_config.json`)
 
-Claude Desktop runs local MCP servers over **stdio** (it does NOT connect directly to `http://localhost` URLs via cloud Connectors, which is why remote connectors fail or ask for `claude remote-control`). Use the included zero-dependency `mcp-stdio.mjs` bridge in `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
+Claude Desktop runs local MCP servers over **stdio** (do not register only via `claude mcp add --scope local` or Claude Desktop/Duet will ask for `claude remote-control`). Add this to `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
 
 ```json
 {
@@ -66,10 +69,11 @@ Restart Claude Desktop once after saving `claude_desktop_config.json`.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_notes` | List notes (optional filters: `tag`, `search`, `includeArchived`, `includeTrashed`) |
-| `get_note` | Fetch a single note by `noteId` |
+| `list_notes` | List notes (optional filters: `tag`, `query`, `onlyReminders`, `includeArchived`, `includeTrashed`) |
+| `get_note` | Fetch a single note by `id` |
 | `create_note` | Create a text or checklist note (`title`, `content`, `isChecklist`, `checklist`, `tags`, `color`, `pinned`, `reminderAt`) — auto-applies matching tag rules |
-| `update_note` | Patch an existing note (`noteId` + any note fields) |
+| `batch_create_notes` | Create up to 50 notes in a single call (`notes: [...]`, `skipExistingTitles?: boolean`) |
+| `update_note` | Patch an existing note (`id` + any note fields) |
 | `delete_note` | Move to trash (`permanent: false`) or permanently delete (`permanent: true`) |
 | `list_tags` | List all tags and automation rules |
 | `upsert_tag_rule` | Create or update a keyword/color/pin automation rule for a tag |
@@ -88,24 +92,16 @@ Same `Authorization: Bearer kpr_...` header:
 
 ## Key Files
 
-- `server.ts` — Express server, `/mcp`, `/api/v1/*`, `/api/bridge/*` SSE stream
-- `server/mcp.ts` — MCP tool handlers & persisted bridge workspace state
-- `server/auth.ts` — Firebase ID token verification & persisted SHA-256 agent tokens
-- `src/lib/driveStore.ts` — Google Drive v3 API + offline local cache
-- `src/lib/firebase.ts` — Firebase Auth (`drive.file` scope, in-memory OAuth access token only)
+- `server.ts` — Express server, `/api/workspace`, `/mcp`, `/api/v1/*`, `/api/bridge/*`
+- `server/mcp.ts` — MCP tool handlers & direct `mykeep-workspace.json` persistence
+- `server/auth.ts` — Persisted SHA-256 `kpr_...` MCP agent tokens (zero Firebase)
+- `mcp-stdio.mjs` — Zero-dependency stdio-to-HTTP bridge for Claude Desktop/Duet
+- `src/lib/workspaceStore.ts` — Local cache, JSON import/export, and note helpers
 - `src/lib/i18n.tsx` — Bilingual PT / EN language provider (`mykeep_lang`)
 - `src/components/AgentsHub.tsx` — Token management, tag rules, MCP playground
 
-## Rules to Preserve
+## Notes for Claude on Windows
 
-- Never commit `.mykeep-data/`, `.env`, or plaintext `kpr_` tokens.
-- Never store Google Drive OAuth access tokens in `localStorage` or `sessionStorage` (keep strictly in memory in `src/lib/firebase.ts`).
-- Never perform Google Drive writes/deletions without explicit user confirmation via `DriveConfirmModal`.
-
-## Notes for Claude on Windows (user workflow)
-
-- Install with `npm install --legacy-peer-deps` (plain `npm install` hits peer-dep conflicts; bun is not installed). AI features need `GEMINI_API_KEY` in `.env` (copy `.env.example`).
-- Add `localhost` to Firebase Console → Authentication → Settings → Authorized domains, or login fails.
-- Creating many notes via MCP/API: send them **one at a time, ~2 s apart**, then `list_notes` and report the real count. Rapid parallel/sequential calls overwrite each other (`applyLocalMutation` reads stale `stateRef.current` in `src/App.tsx`). Skip titles that already exist.
-- The `mykeep` MCP is registered per project (`claude mcp add --transport http --scope local mykeep http://localhost:3000/mcp --header "Authorization: Bearer <token>"`); it needs `npm run dev` running. If it returns 401, the token was revoked: generate a new one in the app.
+- Install with `npm install --legacy-peer-deps`. Optional AI auto-organize uses `GEMINI_API_KEY` in `.env`.
+- Optional Google Drive direct file sync: set `MYKEEP_DATA_DIR="G:\\My Drive\\MyKeep"` in `.env` so notes save directly inside Google Drive for Desktop without OAuth or Firebase.
 - Source data for project-idea notes: `notas-mykeep.json` in Google Drive (`G:\My Drive`).

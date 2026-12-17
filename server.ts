@@ -5,12 +5,11 @@ import { createServer as createViteServer } from 'vite';
 import { organizeNotesWithAI, suggestTagsForSingleNote } from './server/ai.ts';
 import {
   createAgentToken,
+  DEFAULT_WORKSPACE_ID,
   extractBearerToken,
-  listUserAgentTokens,
+  listAgentTokens,
   revokeAgentToken,
   verifyAgentToken,
-  verifyFirebaseIdToken,
-  type VerifiedFirebaseUser,
 } from './server/auth.ts';
 import {
   acknowledgeMutations,
@@ -20,37 +19,21 @@ import {
   agentOrganizeNotesByTags,
   agentUpdateNote,
   agentUpsertTagRule,
+  getFullWorkspaceData,
   getWorkspaceSnapshot,
   handleMcpRequest,
-  pullPendingMutations,
   registerSseClient,
   syncUserWorkspace,
   type JsonRpcRequest,
 } from './server/mcp.ts';
-import type { Note, TagRule } from './src/types.ts';
+import type { AgentLog, Note, TagRule } from './src/types.ts';
 
 interface AuthedRequest extends Request {
-  firebaseUser?: VerifiedFirebaseUser;
   agentAuth?: {
     uid: string;
     agentType: 'claude' | 'antigravity' | 'custom';
     tokenId: string;
   };
-}
-
-async function requireFirebaseUser(req: AuthedRequest, res: Response, next: NextFunction) {
-  const token = extractBearerToken(req.headers.authorization);
-  if (!token) {
-    res.status(401).json({ error: 'Autenticação necessária.' });
-    return;
-  }
-  const user = await verifyFirebaseIdToken(token);
-  if (!user) {
-    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
-    return;
-  }
-  req.firebaseUser = user;
-  next();
 }
 
 function requireAgentToken(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -73,40 +56,64 @@ function requireAgentToken(req: AuthedRequest, res: Response, next: NextFunction
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'mykeep' });
   });
 
-  // --- Authenticated User Bridge Routes (Firebase ID Token) ---
-  app.post('/api/bridge/sync', requireFirebaseUser, (req: AuthedRequest, res: Response) => {
-    const uid = req.firebaseUser!.uid;
-    const notes = Array.isArray(req.body?.notes) ? (req.body.notes as Note[]) : [];
-    const tagRules = Array.isArray(req.body?.tagRules) ? (req.body.tagRules as TagRule[]) : [];
-    syncUserWorkspace(uid, notes, tagRules);
-    const pending = pullPendingMutations(uid);
-    res.json({ synced: true, pendingMutations: pending });
+  // --- Direct Workspace Persistence Routes (Zero Firebase / Zero Login) ---
+  app.get('/api/workspace', (_req: Request, res: Response) => {
+    const result = getFullWorkspaceData(DEFAULT_WORKSPACE_ID);
+    res.json(result);
   });
 
-  app.post('/api/bridge/ack', requireFirebaseUser, (req: AuthedRequest, res: Response) => {
-    const uid = req.firebaseUser!.uid;
+  app.put('/api/workspace', (req: Request, res: Response) => {
+    const notes = Array.isArray(req.body?.notes) ? (req.body.notes as Note[]) : [];
+    const tagRules = Array.isArray(req.body?.tagRules) ? (req.body.tagRules as TagRule[]) : [];
+    const agentLogs = Array.isArray(req.body?.agentLogs)
+      ? (req.body.agentLogs as AgentLog[])
+      : undefined;
+    const { savedAt, pendingMutations } = syncUserWorkspace(
+      DEFAULT_WORKSPACE_ID,
+      notes,
+      tagRules,
+      agentLogs
+    );
+    res.json({ saved: true, savedAt, pendingMutations });
+  });
+
+  app.post('/api/bridge/sync', (req: Request, res: Response) => {
+    const notes = Array.isArray(req.body?.notes) ? (req.body.notes as Note[]) : [];
+    const tagRules = Array.isArray(req.body?.tagRules) ? (req.body.tagRules as TagRule[]) : [];
+    const agentLogs = Array.isArray(req.body?.agentLogs)
+      ? (req.body.agentLogs as AgentLog[])
+      : undefined;
+    const { savedAt, pendingMutations } = syncUserWorkspace(
+      DEFAULT_WORKSPACE_ID,
+      notes,
+      tagRules,
+      agentLogs
+    );
+    res.json({ synced: true, savedAt, pendingMutations });
+  });
+
+  app.post('/api/bridge/ack', (req: Request, res: Response) => {
     const ids = Array.isArray(req.body?.mutationIds)
       ? req.body.mutationIds.map(String)
       : [];
-    acknowledgeMutations(uid, ids);
+    acknowledgeMutations(DEFAULT_WORKSPACE_ID, ids);
     res.json({ ok: true });
   });
 
-  app.get('/api/bridge/stream', requireFirebaseUser, (req: AuthedRequest, res: Response) => {
-    const uid = req.firebaseUser!.uid;
+  app.get('/api/bridge/stream', (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
     res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
-    const unregister = registerSseClient(uid, res);
+    const unregister = registerSseClient(DEFAULT_WORKSPACE_ID, res);
 
     const keepAlive = setInterval(() => {
       try {
@@ -122,55 +129,47 @@ async function startServer() {
     });
   });
 
-  app.get('/api/bridge/tokens', requireFirebaseUser, (req: AuthedRequest, res: Response) => {
-    const uid = req.firebaseUser!.uid;
-    const snapshot = getWorkspaceSnapshot(uid);
+  app.get('/api/bridge/tokens', (req: Request, res: Response) => {
+    const snapshot = getWorkspaceSnapshot(DEFAULT_WORKSPACE_ID);
     res.json({
-      tokens: listUserAgentTokens(uid),
+      tokens: listAgentTokens(),
       syncedNotesCount: snapshot.notes.length,
       syncedTagRulesCount: snapshot.tagRules.length,
+      storagePath: snapshot.storagePath,
       appUrl: process.env.APP_URL || `${req.protocol}://${req.get('host')}`,
     });
   });
 
-  app.post('/api/bridge/tokens', requireFirebaseUser, (req: AuthedRequest, res: Response) => {
-    const uid = req.firebaseUser!.uid;
+  app.post('/api/bridge/tokens', (req: Request, res: Response) => {
     const label = typeof req.body?.label === 'string' ? req.body.label : 'Claude / Antigravity';
     const rawType = req.body?.agentType;
     const agentType =
       rawType === 'claude' || rawType === 'antigravity' || rawType === 'custom'
         ? rawType
         : 'claude';
-    const created = createAgentToken(uid, label, agentType);
+    const created = createAgentToken(label, agentType);
     res.status(201).json(created);
   });
 
-  app.delete(
-    '/api/bridge/tokens/:tokenId',
-    requireFirebaseUser,
-    (req: AuthedRequest, res: Response) => {
-      const uid = req.firebaseUser!.uid;
-      const ok = revokeAgentToken(uid, String(req.params.tokenId));
-      if (!ok) {
-        res.status(404).json({ error: 'Token não encontrado.' });
-        return;
-      }
-      res.json({ revoked: true });
+  app.delete('/api/bridge/tokens/:tokenId', (req: Request, res: Response) => {
+    const ok = revokeAgentToken(String(req.params.tokenId));
+    if (!ok) {
+      res.status(404).json({ error: 'Token não encontrado.' });
+      return;
     }
-  );
+    res.json({ revoked: true });
+  });
 
-  // Live MCP playground runner for the authenticated user to test Claude / Antigravity commands in-app
-  app.post('/api/bridge/mcp-test', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+  // Live MCP playground runner
+  app.post('/api/bridge/mcp-test', async (req: Request, res: Response) => {
     try {
-      const uid = req.firebaseUser!.uid;
-      const agentType =
-        req.body?.agentType === 'antigravity' ? 'antigravity' : 'claude';
+      const agentType = req.body?.agentType === 'antigravity' ? 'antigravity' : 'claude';
       const rpc = req.body?.rpc as JsonRpcRequest;
       if (!rpc || typeof rpc.method !== 'string') {
         res.status(400).json({ error: 'Payload JSON-RPC inválido.' });
         return;
       }
-      const result = await handleMcpRequest(uid, agentType, rpc);
+      const result = await handleMcpRequest(DEFAULT_WORKSPACE_ID, agentType, rpc);
       res.json(result);
     } catch (error) {
       res.status(500).json({
@@ -179,8 +178,8 @@ async function startServer() {
     }
   });
 
-  // --- Built-in AI Auto-Organization Endpoints (Gemini 4 Hydrogen) ---
-  app.post('/api/ai/organize', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+  // --- Built-in AI Auto-Organization Endpoints ---
+  app.post('/api/ai/organize', async (req: Request, res: Response) => {
     try {
       const notes = Array.isArray(req.body?.notes) ? (req.body.notes as Note[]) : [];
       const tagRules = Array.isArray(req.body?.tagRules)
@@ -201,7 +200,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai/auto-tag', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/ai/auto-tag', async (req: Request, res: Response) => {
     try {
       const title = typeof req.body?.title === 'string' ? req.body.title : '';
       const content = typeof req.body?.content === 'string' ? req.body.content : '';
@@ -220,9 +219,49 @@ async function startServer() {
   });
 
   // --- External Agent MCP Streamable HTTP Endpoint (Claude & Antigravity) ---
+  app.use('/mcp', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, GET, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version'
+    );
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.get('/mcp', (_req: Request, res: Response) => {
+    res.status(405).json({ error: 'Use POST /mcp com JSON-RPC 2.0.' });
+  });
+
+  app.delete('/mcp', (_req: Request, res: Response) => {
+    res.status(204).end();
+  });
+
   app.post('/mcp', requireAgentToken, async (req: AuthedRequest, res: Response) => {
     const auth = req.agentAuth!;
-    const rpc = req.body as JsonRpcRequest;
+    const body = req.body;
+
+    if (Array.isArray(body)) {
+      const results = [];
+      for (const item of body as JsonRpcRequest[]) {
+        if (!item || typeof item.method !== 'string') continue;
+        const isNotif = item.id === undefined || item.id === null;
+        const result = await handleMcpRequest(auth.uid, auth.agentType, item);
+        if (!isNotif) results.push(result);
+      }
+      if (results.length === 0) {
+        res.status(202).end();
+        return;
+      }
+      res.json(results);
+      return;
+    }
+
+    const rpc = body as JsonRpcRequest;
     if (!rpc || typeof rpc.method !== 'string') {
       res.status(400).json({
         jsonrpc: '2.0',
@@ -231,7 +270,12 @@ async function startServer() {
       });
       return;
     }
+    const isNotification = rpc.id === undefined || rpc.id === null;
     const response = await handleMcpRequest(auth.uid, auth.agentType, rpc);
+    if (isNotification) {
+      res.status(202).end();
+      return;
+    }
     res.json(response);
   });
 
@@ -308,78 +352,69 @@ async function startServer() {
       res.json(result);
     } catch (error) {
       res.status(500).json({
-        error: error instanceof Error ? error.message : 'Erro ao organizar notas.',
+        error: error instanceof Error ? error.message : 'Falha na organização automática.',
       });
     }
   });
 
-  // --- Vite dev middleware or Production Static Build ---
-  if (process.env.NODE_ENV !== 'production') {
-    app.get('/@vite/client', (_req, res) => {
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.send(`
-const sheetsMap = new Map();
-export function updateStyle(id, content) {
-  let style = sheetsMap.get(id);
-  if (!style) {
-    style = document.createElement('style');
-    style.setAttribute('type', 'text/css');
-    style.setAttribute('data-vite-dev-id', id);
-    style.textContent = content;
-    document.head.appendChild(style);
-    sheetsMap.set(id, style);
-  } else {
-    style.textContent = content;
-  }
-}
-export function removeStyle(id) {
-  const style = sheetsMap.get(id);
-  if (style) {
-    document.head.removeChild(style);
-    sheetsMap.delete(id);
-  }
-}
-export function injectQuery(url) {
-  return url;
-}
-export function createHotContext() {
-  return {
-    data: {},
-    accept() {},
-    acceptExports() {},
-    dispose() {},
-    prune() {},
-    invalidate() {},
-    on() {},
-    off() {},
-    send() {},
-  };
-}
-export class ErrorOverlay extends HTMLElement {}
-`);
-    });
+  // --- Vite Middleware (dev) or Static Dist (prod) ---
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    // When HMR is disabled in AI Studio, serve a WebSocket-free /@vite/client shim
+    // so the browser never opens a ws:// connection that fails behind the proxy.
+    if (process.env.DISABLE_HMR === 'true') {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
+          export function createHotContext() {
+            return {
+              accept() {},
+              dispose() {},
+              prune() {},
+              invalidate() {},
+              on() {},
+              off() {},
+              send() {},
+              data: {},
+            };
+          }
+          export function updateStyle(id, content) {
+            let style = document.querySelector('style[data-vite-dev-id="' + id + '"]');
+            if (!style) {
+              style = document.createElement('style');
+              style.setAttribute('data-vite-dev-id', id);
+              document.head.appendChild(style);
+            }
+            style.textContent = content;
+          }
+          export function removeStyle(id) {
+            const style = document.querySelector('style[data-vite-dev-id="' + id + '"]');
+            if (style) style.remove();
+          }
+          export function injectQuery(url) { return url; }
+        `);
+      });
+    }
 
     const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-      },
+      server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`MyKeep server running on http://0.0.0.0:${port}`);
+  const PORT = Number(process.env.PORT || 3000);
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`MyKeep server running on http://localhost:${PORT}`);
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('Failed to start MyKeep server:', err);
+  process.exit(1);
+});
