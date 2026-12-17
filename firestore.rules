@@ -1,0 +1,224 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidColor(color) {
+      return color is string && color in ['default', 'butter', 'sage', 'sky', 'blush', 'lavender', 'sand'];
+    }
+
+    function isValidEditor(editor) {
+      return editor is string && editor in ['user', 'claude', 'antigravity', 'ai-organizer'];
+    }
+
+    function isValidAgent(agent) {
+      return agent is string && agent in ['claude', 'antigravity', 'ai-organizer'];
+    }
+
+    function isValidTagsList(tags) {
+      return tags is list
+        && tags.size() <= 15
+        && (tags.size() == 0 || (tags[0] is string && tags[0].size() >= 1 && tags[0].size() <= 40 && tags[0].matches('^[a-z0-9\\-_]+$')));
+    }
+
+    function isValidKeywordsList(keywords) {
+      return keywords is list
+        && keywords.size() <= 20
+        && (keywords.size() == 0 || (keywords[0] is string && keywords[0].size() >= 1 && keywords[0].size() <= 40));
+    }
+
+    function isValidChecklist(checklist) {
+      return checklist is list
+        && checklist.size() <= 50
+        && (checklist.size() == 0 || (
+          checklist[0] is map
+          && checklist[0].keys().hasAll(['id', 'text', 'done'])
+          && checklist[0].keys().hasOnly(['id', 'text', 'done'])
+          && checklist[0].id is string && checklist[0].id.size() >= 1 && checklist[0].id.size() <= 64
+          && checklist[0].text is string && checklist[0].text.size() <= 300
+          && checklist[0].done is bool
+        ));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'seeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'seeded', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() <= 120
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && data.seeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'content', 'isChecklist', 'checklist',
+          'tags', 'color', 'pinned', 'archived', 'trashed', 'lastEditedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'content', 'isChecklist', 'checklist',
+          'tags', 'color', 'pinned', 'archived', 'trashed', 'reminderAt', 'lastEditedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.title is string && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 15000
+        && data.isChecklist is bool
+        && isValidChecklist(data.checklist)
+        && isValidTagsList(data.tags)
+        && isValidColor(data.color)
+        && data.pinned is bool
+        && data.archived is bool
+        && data.trashed is bool
+        && (!('reminderAt' in data) || data.reminderAt == null || (data.reminderAt is number && data.reminderAt >= 0 && data.reminderAt <= 8640000000000000))
+        && isValidEditor(data.lastEditedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTagRule(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'description', 'autoColor', 'autoPin', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'description', 'keywords', 'autoColor', 'autoPin', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40 && data.name.matches('^[a-z0-9\\-_]+$')
+        && data.description is string && data.description.size() <= 240
+        && (!('keywords' in data) || isValidKeywordsList(data.keywords))
+        && isValidColor(data.autoColor)
+        && data.autoPin is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAgentLog(data) {
+      return data.keys().hasAll(['ownerId', 'agent', 'action', 'summary', 'affectedCount', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'agent', 'action', 'summary', 'affectedCount', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && isValidAgent(data.agent)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
+        && data.affectedCount is number && data.affectedCount >= 0 && data.affectedCount <= 500
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (PII Isolated, Owner-Only) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+    }
+
+    // --- Collection: /notes/{noteId} ---
+    match /notes/{noteId} {
+      allow get: if isSignedIn() && isValidId(noteId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(noteId)
+        && isValidNote(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(noteId)
+        && isValidNote(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'content', 'isChecklist', 'checklist', 'tags', 'color', 'pinned', 'archived', 'trashed', 'reminderAt', 'lastEditedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(noteId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection: /tagRules/{tagId} ---
+    match /tagRules/{tagId} {
+      allow get: if isSignedIn() && isValidId(tagId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(tagId)
+        && isValidTagRule(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(tagId)
+        && isValidTagRule(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'keywords', 'autoColor', 'autoPin', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(tagId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection: /agentLogs/{logId} ---
+    match /agentLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAgentLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(logId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kipra",
+  "description": "App de notas no estilo Google Keep com organização automática baseada em tags e integração MCP/API para Claude e Antigravity.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
