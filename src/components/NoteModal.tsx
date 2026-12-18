@@ -191,10 +191,31 @@ export function NoteModal({
     }
   };
 
+  const isDirty =
+    title !== note.title ||
+    content !== note.content ||
+    isChecklist !== note.isChecklist ||
+    newItemText.trim().length > 0 ||
+    JSON.stringify(checklist) !== JSON.stringify(note.checklist) ||
+    JSON.stringify(tags) !== JSON.stringify(note.tags) ||
+    color !== note.color ||
+    pinned !== note.pinned ||
+    archived !== note.archived ||
+    (reminderAt ?? null) !== (note.reminderAt ?? null);
+
+  const handleDismiss = async () => {
+    if (saving) return;
+    if (isDirty) {
+      await handleSave();
+    } else {
+      onClose();
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
-      onClick={onClose}
+      onClick={() => void handleDismiss()}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -546,8 +567,9 @@ export function NoteModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg whitespace-nowrap shrink-0"
+              onClick={() => void handleDismiss()}
+              disabled={saving}
+              className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               {t('Fechar', 'Close')}
             </button>

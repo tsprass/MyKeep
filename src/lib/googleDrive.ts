@@ -318,6 +318,7 @@ async function driveFetch(url: string, init?: RequestInit): Promise<Response> {
     resp = await fetch(url, {
       ...init,
       headers,
+      cache: 'no-store',
       signal: controller.signal,
     });
   } catch (err) {
@@ -355,7 +356,7 @@ async function findFolderId(): Promise<string | null> {
     `name = '${DRIVE_FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
   );
   const resp = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&spaces=drive&pageSize=5`
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&spaces=drive&pageSize=5&_t=${Date.now()}`
   );
   const json = (await resp.json()) as { files?: Array<{ id?: string }> };
   const id = json.files?.[0]?.id || null;
@@ -392,7 +393,7 @@ export async function findWorkspaceFileInDrive(): Promise<DriveFileMeta | null> 
       `name = '${WORKSPACE_FILENAME}' and '${folderId}' in parents and trashed = false`
     );
     const resp = await driveFetch(
-      `https://www.googleapis.com/drive/v3/files?q=${qInFolder}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&spaces=drive&pageSize=5`
+      `https://www.googleapis.com/drive/v3/files?q=${qInFolder}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&spaces=drive&pageSize=5&_t=${Date.now()}`
     );
     const json = (await resp.json()) as {
       files?: Array<{ id?: string; modifiedTime?: string }>;
@@ -411,7 +412,7 @@ export async function findWorkspaceFileInDrive(): Promise<DriveFileMeta | null> 
   // Fallback: look anywhere in Drive for mykeep-workspace.json
   const qAny = encodeURIComponent(`name = '${WORKSPACE_FILENAME}' and trashed = false`);
   const resp = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${qAny}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&spaces=drive&pageSize=5`
+    `https://www.googleapis.com/drive/v3/files?q=${qAny}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&spaces=drive&pageSize=5&_t=${Date.now()}`
   );
   const json = (await resp.json()) as {
     files?: Array<{ id?: string; modifiedTime?: string }>;
@@ -445,7 +446,9 @@ export async function pullWorkspaceFromDrive(): Promise<{
   }
 
   const resp = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.fileId)}?alt=media`
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      meta.fileId
+    )}?alt=media&_t=${Date.now()}`
   );
   const text = await resp.text();
   if (!text.trim()) {
@@ -548,23 +551,153 @@ export async function saveWorkspaceToDrive(data: WorkspaceData): Promise<{
   return { fileId: json.id, created: true, savedAt: Date.now() };
 }
 
-export function mergeWorkspaces(local: WorkspaceData, remote: WorkspaceData): WorkspaceData {
-  // Merge notes by id keeping the newest updatedAt so neither device loses edits
-  const noteMap = new Map(local.notes.map((n) => [n.id, n]));
-  for (const rNote of remote.notes) {
-    const existing = noteMap.get(rNote.id);
-    if (!existing || rNote.updatedAt >= existing.updatedAt) {
-      noteMap.set(rNote.id, rNote);
+function noteFingerprint(n: WorkspaceData['notes'][number]): string {
+  return JSON.stringify({
+    title: n.title,
+    content: n.content,
+    isChecklist: n.isChecklist,
+    checklist: n.checklist,
+    tags: n.tags,
+    color: n.color,
+    pinned: n.pinned,
+    archived: n.archived,
+    trashed: n.trashed,
+    reminderAt: n.reminderAt ?? null,
+  });
+}
+
+function tagRuleFingerprint(r: WorkspaceData['tagRules'][number]): string {
+  return JSON.stringify({
+    name: r.name,
+    description: r.description,
+    keywords: r.keywords,
+    autoColor: r.autoColor,
+    autoPin: r.autoPin,
+  });
+}
+
+export function mergeWorkspaces(
+  local: WorkspaceData,
+  remote: WorkspaceData,
+  base?: WorkspaceData | null
+): WorkspaceData {
+  // Merge notes: use true 3-way merge when a last-synced baseline is available so edits
+  // and deletions on either device survive regardless of device clock differences.
+  const localNoteMap = new Map(local.notes.map((n) => [n.id, n]));
+  const remoteNoteMap = new Map(remote.notes.map((n) => [n.id, n]));
+  const mergedNotes: WorkspaceData['notes'] = [];
+
+  if (base) {
+    const baseNoteMap = new Map(base.notes.map((n) => [n.id, n]));
+    const allNoteIds = new Set<string>([
+      ...baseNoteMap.keys(),
+      ...localNoteMap.keys(),
+      ...remoteNoteMap.keys(),
+    ]);
+
+    for (const id of allNoteIds) {
+      const b = baseNoteMap.get(id);
+      const l = localNoteMap.get(id);
+      const r = remoteNoteMap.get(id);
+
+      const localChanged =
+        Boolean(l) !== Boolean(b) || (l != null && b != null && noteFingerprint(l) !== noteFingerprint(b));
+      const remoteChanged =
+        Boolean(r) !== Boolean(b) || (r != null && b != null && noteFingerprint(r) !== noteFingerprint(b));
+
+      if (localChanged && !remoteChanged) {
+        if (l) {
+          // Bump updatedAt strictly above remote/base so other devices always accept this edit
+          const safeUpdatedAt = Math.max(l.updatedAt, (r?.updatedAt ?? 0) + 1, (b?.updatedAt ?? 0) + 1);
+          mergedNotes.push(safeUpdatedAt === l.updatedAt ? l : { ...l, updatedAt: safeUpdatedAt });
+        }
+        // If !l, it was deleted locally while unchanged remotely -> keep deleted
+      } else if (!localChanged && remoteChanged) {
+        if (r) {
+          mergedNotes.push(r);
+        }
+        // If !r, it was deleted remotely while unchanged locally -> accept deletion
+      } else if (!localChanged && !remoteChanged) {
+        if (r) mergedNotes.push(r);
+        else if (l) mergedNotes.push(l);
+      } else {
+        // Both local and remote changed since base
+        if (l && r) {
+          if (l.updatedAt > r.updatedAt) {
+            mergedNotes.push(l);
+          } else {
+            mergedNotes.push(r);
+          }
+        } else if (l) {
+          mergedNotes.push(l);
+        } else if (r) {
+          mergedNotes.push(r);
+        }
+      }
     }
+  } else {
+    const noteMap = new Map(local.notes.map((n) => [n.id, n]));
+    for (const rNote of remote.notes) {
+      const existing = noteMap.get(rNote.id);
+      if (!existing || rNote.updatedAt >= existing.updatedAt) {
+        noteMap.set(rNote.id, rNote);
+      }
+    }
+    mergedNotes.push(...noteMap.values());
   }
 
-  // Merge tag rules by slug name keeping newest updatedAt
-  const ruleMap = new Map(local.tagRules.map((r) => [r.name, r]));
-  for (const rRule of remote.tagRules) {
-    const existing = ruleMap.get(rRule.name);
-    if (!existing || rRule.updatedAt >= existing.updatedAt) {
-      ruleMap.set(rRule.name, rRule);
+  // Merge tag rules with 3-way logic when base exists
+  const localRuleMap = new Map(local.tagRules.map((r) => [r.name, r]));
+  const remoteRuleMap = new Map(remote.tagRules.map((r) => [r.name, r]));
+  const mergedRules: WorkspaceData['tagRules'] = [];
+
+  if (base) {
+    const baseRuleMap = new Map(base.tagRules.map((r) => [r.name, r]));
+    const allRuleNames = new Set<string>([
+      ...baseRuleMap.keys(),
+      ...localRuleMap.keys(),
+      ...remoteRuleMap.keys(),
+    ]);
+
+    for (const name of allRuleNames) {
+      const b = baseRuleMap.get(name);
+      const l = localRuleMap.get(name);
+      const r = remoteRuleMap.get(name);
+
+      const localChanged =
+        Boolean(l) !== Boolean(b) || (l != null && b != null && tagRuleFingerprint(l) !== tagRuleFingerprint(b));
+      const remoteChanged =
+        Boolean(r) !== Boolean(b) || (r != null && b != null && tagRuleFingerprint(r) !== tagRuleFingerprint(b));
+
+      if (localChanged && !remoteChanged) {
+        if (l) {
+          const safeUpdatedAt = Math.max(l.updatedAt, (r?.updatedAt ?? 0) + 1, (b?.updatedAt ?? 0) + 1);
+          mergedRules.push(safeUpdatedAt === l.updatedAt ? l : { ...l, updatedAt: safeUpdatedAt });
+        }
+      } else if (!localChanged && remoteChanged) {
+        if (r) mergedRules.push(r);
+      } else if (!localChanged && !remoteChanged) {
+        if (r) mergedRules.push(r);
+        else if (l) mergedRules.push(l);
+      } else {
+        if (l && r) {
+          mergedRules.push(l.updatedAt > r.updatedAt ? l : r);
+        } else if (l) {
+          mergedRules.push(l);
+        } else if (r) {
+          mergedRules.push(r);
+        }
+      }
     }
+  } else {
+    const ruleMap = new Map(local.tagRules.map((r) => [r.name, r]));
+    for (const rRule of remote.tagRules) {
+      const existing = ruleMap.get(rRule.name);
+      if (!existing || rRule.updatedAt >= existing.updatedAt) {
+        ruleMap.set(rRule.name, rRule);
+      }
+    }
+    mergedRules.push(...ruleMap.values());
   }
 
   // Merge agent logs by id
@@ -578,8 +711,8 @@ export function mergeWorkspaces(local: WorkspaceData, remote: WorkspaceData): Wo
   return {
     version: 1,
     updatedAt: Math.max(local.updatedAt, remote.updatedAt, Date.now()),
-    notes: Array.from(noteMap.values()).sort((a, b) => b.updatedAt - a.updatedAt),
-    tagRules: Array.from(ruleMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+    notes: mergedNotes.sort((a, b) => b.updatedAt - a.updatedAt),
+    tagRules: mergedRules.sort((a, b) => a.name.localeCompare(b.name)),
     agentLogs: Array.from(logMap.values())
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, 100),

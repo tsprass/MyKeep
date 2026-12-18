@@ -66,6 +66,7 @@ import {
   saveLocalCache,
   upsertTagRuleInList,
   WORKSPACE_FILENAME,
+  type WorkspaceData,
 } from './lib/workspaceStore';
 import {
   applyRulesToNoteData,
@@ -130,6 +131,7 @@ function MyKeepWorkspace() {
   const [toast, setToast] = useState<string | null>(null);
 
   // Direct Google Drive sync state (pure GIS, zero Firebase)
+  const [hasLocalBackend, setHasLocalBackend] = useState<boolean>(true);
   const [googleClientId, setGoogleClientId] = useState<string | null>(null);
   const [googleDriveScope, setGoogleDriveScope] = useState<string | null>(null);
   const [driveAccount, setDriveAccount] = useState<DriveAccountInfo | null>(null);
@@ -138,6 +140,9 @@ function MyKeepWorkspace() {
   const [driveLastSyncedAt, setDriveLastSyncedAt] = useState<number | null>(null);
   const [driveHasUnsyncedChanges, setDriveHasUnsyncedChanges] = useState(false);
   const [driveModalMode, setDriveModalMode] = useState<'confirm-save' | 'setup-guide' | null>(null);
+  const driveUnsyncedRef = useRef(false);
+  driveUnsyncedRef.current = driveHasUnsyncedChanges;
+  const driveBaseSnapshotRef = useRef<WorkspaceData | null>(null);
 
   const { isOnline, justReconnected } = useOnlineStatus();
   const processedMutationsRef = useRef<Set<string>>(new Set());
@@ -300,9 +305,13 @@ function MyKeepWorkspace() {
       try {
         const res = await fetchWorkspaceFromServer();
         if (!res.backendAvailable) {
+          setHasLocalBackend(false);
+          stateRef.current.hasPendingLocal = false;
+          setHasPendingLocal(false);
           setDataLoading(false);
           return;
         }
+        setHasLocalBackend(true);
         setStoragePath(res.storagePath);
 
         const curr = stateRef.current;
@@ -367,41 +376,55 @@ function MyKeepWorkspace() {
   }, []);
 
   const applyPulledDriveWorkspace = useCallback(
-    (remote: ReturnType<typeof normalizeWorkspaceData>) => {
+    (
+      remote: ReturnType<typeof normalizeWorkspaceData>,
+      opts?: { preferRemoteExact?: boolean }
+    ) => {
       const curr = stateRef.current;
-      const merged = mergeWorkspaces(
-        {
-          version: 1,
-          updatedAt: curr.lastSyncedAt ?? 0,
-          notes: curr.notes,
-          tagRules: curr.tagRules,
-          agentLogs: curr.agentLogs,
-        },
-        remote
-      );
+      // When this device has no unsaved edits since last sync, trust Google Drive verbatim
+      // (picks up edits, deletions, and avoids clock-skew conflicts across devices).
+      // Otherwise run a 3-way merge against the last synced Drive baseline.
+      const finalData =
+        opts?.preferRemoteExact && !driveUnsyncedRef.current
+          ? remote
+          : mergeWorkspaces(
+              {
+                version: 1,
+                updatedAt: curr.lastSyncedAt ?? 0,
+                notes: curr.notes,
+                tagRules: curr.tagRules,
+                agentLogs: curr.agentLogs,
+              },
+              remote,
+              driveBaseSnapshotRef.current
+            );
+      driveBaseSnapshotRef.current = remote;
       const now = Date.now();
       stateRef.current = {
-        notes: merged.notes,
-        tagRules: merged.tagRules,
-        agentLogs: merged.agentLogs,
+        notes: finalData.notes,
+        tagRules: finalData.tagRules,
+        agentLogs: finalData.agentLogs,
         lastSyncedAt: now,
-        hasPendingLocal: true,
+        hasPendingLocal: hasLocalBackend,
       };
-      setNotes(merged.notes);
-      setTagRules(merged.tagRules);
-      setAgentLogs(merged.agentLogs);
-      setHasPendingLocal(true);
+      setNotes(finalData.notes);
+      setTagRules(finalData.tagRules);
+      setAgentLogs(finalData.agentLogs);
+      setLastSyncedAt(now);
+      setHasPendingLocal(hasLocalBackend);
       persistLocalSnapshot({
-        notes: merged.notes,
-        tagRules: merged.tagRules,
-        agentLogs: merged.agentLogs,
+        notes: finalData.notes,
+        tagRules: finalData.tagRules,
+        agentLogs: finalData.agentLogs,
         lastSyncedAt: now,
-        hasUnsavedLocalChanges: true,
+        hasUnsavedLocalChanges: false,
       });
-      scheduleServerSave();
-      return merged.notes.length;
+      if (hasLocalBackend) {
+        scheduleServerSave();
+      }
+      return finalData.notes.length;
     },
-    [persistLocalSnapshot, scheduleServerSave]
+    [hasLocalBackend, persistLocalSnapshot, scheduleServerSave]
   );
 
   const handleConnectDrive = useCallback(async () => {
@@ -428,7 +451,7 @@ function MyKeepWorkspace() {
       const pulled = await pullWorkspaceFromDrive();
       if (pulled.found) {
         setDriveHasRemoteFile(true);
-        const totalNotes = applyPulledDriveWorkspace(pulled.data);
+        const totalNotes = applyPulledDriveWorkspace(pulled.data, { preferRemoteExact: true });
         setDriveLastSyncedAt(Date.now());
         setDriveHasUnsyncedChanges(false);
         showToast(
@@ -458,45 +481,60 @@ function MyKeepWorkspace() {
     }
   }, [applyPulledDriveWorkspace, googleClientId, googleDriveScope, isOnline, showToast, t]);
 
-  const handlePullFromDrive = useCallback(async () => {
-    if (!driveAccount) return;
-    setDriveBusy(true);
-    try {
-      const pulled = await pullWorkspaceFromDrive();
-      if (!pulled.found) {
-        setDriveHasRemoteFile(false);
-        showToast(
-          t(
-            'Nenhum arquivo mykeep-workspace.json encontrado no Drive ainda.',
-            'No mykeep-workspace.json file found in Google Drive yet.'
-          )
-        );
-        return;
+  const handlePullFromDrive = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!driveAccount) return;
+      if (!opts?.silent) setDriveBusy(true);
+      try {
+        const pulled = await pullWorkspaceFromDrive();
+        if (!pulled.found) {
+          setDriveHasRemoteFile(false);
+          if (!opts?.silent) {
+            showToast(
+              t(
+                'Nenhum arquivo mykeep-workspace.json encontrado no Drive ainda.',
+                'No mykeep-workspace.json file found in Google Drive yet.'
+              )
+            );
+          }
+          return;
+        }
+        setDriveHasRemoteFile(true);
+        const hadUnsyncedLocal = driveUnsyncedRef.current;
+        const totalNotes = applyPulledDriveWorkspace(pulled.data, { preferRemoteExact: true });
+        setDriveLastSyncedAt(Date.now());
+        if (!hadUnsyncedLocal) {
+          setDriveHasUnsyncedChanges(false);
+        }
+        if (!opts?.silent) {
+          showToast(
+            t(
+              `Notas atualizadas do Google Drive (${totalNotes}).`,
+              `Notes refreshed from Google Drive (${totalNotes}).`
+            )
+          );
+        }
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          clearDriveSession();
+          setDriveAccount(null);
+        }
+        if (!opts?.silent) {
+          showToast(
+            err instanceof Error
+              ? err.message
+              : t(
+                  'Falha ao puxar notas do Google Drive.',
+                  'Failed to pull notes from Google Drive.'
+                )
+          );
+        }
+      } finally {
+        if (!opts?.silent) setDriveBusy(false);
       }
-      setDriveHasRemoteFile(true);
-      const totalNotes = applyPulledDriveWorkspace(pulled.data);
-      setDriveLastSyncedAt(Date.now());
-      setDriveHasUnsyncedChanges(false);
-      showToast(
-        t(
-          `Notas atualizadas do Google Drive (${totalNotes}).`,
-          `Notes refreshed from Google Drive (${totalNotes}).`
-        )
-      );
-    } catch (err) {
-      if (err instanceof DriveAuthExpiredError) {
-        clearDriveSession();
-        setDriveAccount(null);
-      }
-      showToast(
-        err instanceof Error
-          ? err.message
-          : t('Falha ao puxar notas do Google Drive.', 'Failed to pull notes from Google Drive.')
-      );
-    } finally {
-      setDriveBusy(false);
-    }
-  }, [applyPulledDriveWorkspace, driveAccount, showToast, t]);
+    },
+    [applyPulledDriveWorkspace, driveAccount, showToast, t]
+  );
 
   const handleConfirmSaveToDrive = useCallback(async () => {
     if (!driveAccount) return;
@@ -511,10 +549,15 @@ function MyKeepWorkspace() {
         agentLogs: curr.agentLogs,
       };
 
-      // Pull & merge latest Drive changes right before saving so PC/Claude edits are never overwritten
+      // Pull & 3-way merge latest Drive changes right before saving so edits/deletions
+      // on this device always win without overwriting PC/Claude/phone changes
       const latestRemote = await pullWorkspaceFromDrive();
       if (latestRemote.found) {
-        payloadToSave = mergeWorkspaces(payloadToSave, latestRemote.data);
+        payloadToSave = mergeWorkspaces(
+          payloadToSave,
+          latestRemote.data,
+          driveBaseSnapshotRef.current
+        );
         stateRef.current = {
           notes: payloadToSave.notes,
           tagRules: payloadToSave.tagRules,
@@ -535,6 +578,7 @@ function MyKeepWorkspace() {
       }
 
       const result = await saveWorkspaceToDrive(payloadToSave);
+      driveBaseSnapshotRef.current = payloadToSave;
       setDriveHasRemoteFile(true);
       setDriveLastSyncedAt(result.savedAt);
       setDriveHasUnsyncedChanges(false);
@@ -550,6 +594,7 @@ function MyKeepWorkspace() {
     } catch (err) {
       if (err instanceof DriveAuthExpiredError) {
         clearDriveSession();
+        driveBaseSnapshotRef.current = null;
         setDriveAccount(null);
         setDriveModalMode(null);
       }
@@ -565,6 +610,7 @@ function MyKeepWorkspace() {
 
   const handleDisconnectDrive = useCallback(() => {
     clearDriveSession({ forgetHint: true });
+    driveBaseSnapshotRef.current = null;
     setDriveAccount(null);
     setDriveHasUnsyncedChanges(false);
     showToast(t('Desconectado do Google Drive.', 'Disconnected from Google Drive.'));
@@ -577,11 +623,14 @@ function MyKeepWorkspace() {
     }
   }, [isOnline, flushToServer]);
 
-  // Reload on tab focus so external edits (Claude or Google Drive for Desktop) appear immediately
+  // Reload on tab focus so external edits (PC, phone, Claude, or Drive) appear immediately
   useEffect(() => {
     const handleFocus = () => {
-      if (document.visibilityState === 'visible' && isOnline && !stateRef.current.hasPendingLocal) {
+      if (document.visibilityState !== 'visible' || !isOnline) return;
+      if (hasLocalBackend && !stateRef.current.hasPendingLocal) {
         void loadFromServer({ silent: true });
+      } else if (driveAccount && !driveUnsyncedRef.current) {
+        void handlePullFromDrive({ silent: true });
       }
     };
     window.addEventListener('focus', handleFocus);
@@ -590,7 +639,7 @@ function MyKeepWorkspace() {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleFocus);
     };
-  }, [isOnline, loadFromServer]);
+  }, [driveAccount, handlePullFromDrive, hasLocalBackend, isOnline, loadFromServer]);
 
   // Process live Claude / Antigravity MCP mutations directly (already persisted on server!)
   const commitBridgeMutation = useCallback(
@@ -1495,19 +1544,31 @@ function MyKeepWorkspace() {
               <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
                   <HardDrive className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                  {t('Salvamento automático', 'Auto-save')}
+                  {hasLocalBackend
+                    ? t('Salvamento automático', 'Auto-save')
+                    : t('Cache local', 'Local cache')}
                 </span>
                 <button
                   type="button"
                   onClick={() => {
-                    void loadFromServer();
-                    showToast(t('Notas recarregadas.', 'Notes refreshed.'));
+                    if (hasLocalBackend) {
+                      void loadFromServer();
+                      showToast(t('Notas recarregadas.', 'Notes refreshed.'));
+                    } else if (driveAccount) {
+                      void handlePullFromDrive();
+                    } else {
+                      void handleConnectDrive();
+                    }
                   }}
-                  disabled={dataLoading || !isOnline}
-                  title={t('Recarregar notas do arquivo', 'Reload notes from file')}
+                  disabled={dataLoading || driveBusy || !isOnline}
+                  title={
+                    hasLocalBackend
+                      ? t('Recarregar notas do arquivo', 'Reload notes from file')
+                      : t('Puxar notas do Google Drive', 'Pull notes from Google Drive')
+                  }
                   className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-40"
                 >
-                  <RefreshCw className={`w-3 h-3 ${dataLoading ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3 h-3 ${dataLoading || driveBusy ? 'animate-spin' : ''}`} />
                 </button>
               </div>
               <p
