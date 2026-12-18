@@ -27,8 +27,12 @@ const COLOR_LABELS: Record<NoteColor, { pt: string; en: string }> = {
 
 function getInitialLanguage(): Language {
   if (typeof window === 'undefined') return 'pt';
-  const stored = localStorage.getItem('mykeep_lang');
-  if (stored === 'en' || stored === 'pt') return stored;
+  try {
+    const stored = localStorage.getItem('mykeep_lang');
+    if (stored === 'en' || stored === 'pt') return stored;
+  } catch {
+    // Ignore storage access errors
+  }
   return 'pt';
 }
 

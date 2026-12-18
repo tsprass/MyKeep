@@ -6,16 +6,94 @@ import type {
   OrganizeResponse,
   TagRule,
 } from '../types';
-import { normalizeWorkspaceData, type WorkspaceData } from './workspaceStore';
+import { createEmptyWorkspace, normalizeWorkspaceData, type WorkspaceData } from './workspaceStore';
 
 const JSON_HEADERS: Record<string, string> = {
   'Content-Type': 'application/json',
 };
 
+let backendCheckPromise: Promise<boolean> | null = null;
+
+export function checkBackendAvailable(): Promise<boolean> {
+  if (backendCheckPromise) return backendCheckPromise;
+  backendCheckPromise = (async () => {
+    try {
+      const resp = await fetch('/api/health', { cache: 'no-store' });
+      if (!resp.ok) return false;
+      const ct = resp.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) return false;
+      const json = (await resp.json()) as {
+        ok?: boolean;
+        service?: string;
+        workspaceMode?: string;
+      };
+      return (
+        json?.ok === true &&
+        json?.service === 'mykeep' &&
+        json?.workspaceMode === 'local-server'
+      );
+    } catch {
+      return false;
+    }
+  })();
+  return backendCheckPromise;
+}
+
+export async function fetchRuntimeConfig(): Promise<{
+  googleClientId: string | null;
+  googleDriveScope: string | null;
+}> {
+  const envClientId =
+    typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() || ''
+      : '';
+  const envScope =
+    typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_GOOGLE_DRIVE_SCOPE as string | undefined)?.trim() || ''
+      : '';
+
+  if (envClientId) {
+    return {
+      googleClientId: envClientId,
+      googleDriveScope: envScope || null,
+    };
+  }
+
+  try {
+    const resp = await fetch('/api/config', { cache: 'no-store' });
+    if (!resp.ok) return { googleClientId: null, googleDriveScope: null };
+    const ct = resp.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) return { googleClientId: null, googleDriveScope: null };
+    const json = (await resp.json()) as {
+      googleClientId?: string | null;
+      googleDriveScope?: string | null;
+    };
+    return {
+      googleClientId:
+        typeof json.googleClientId === 'string' && json.googleClientId ? json.googleClientId : null,
+      googleDriveScope:
+        typeof json.googleDriveScope === 'string' && json.googleDriveScope
+          ? json.googleDriveScope
+          : null,
+    };
+  } catch {
+    return { googleClientId: null, googleDriveScope: null };
+  }
+}
+
 export async function fetchWorkspaceFromServer(): Promise<{
   data: WorkspaceData;
   storagePath: string;
+  backendAvailable: boolean;
 }> {
+  const hasBackend = await checkBackendAvailable();
+  if (!hasBackend) {
+    return {
+      data: createEmptyWorkspace(),
+      storagePath: '',
+      backendAvailable: false,
+    };
+  }
   const resp = await fetch('/api/workspace', { cache: 'no-store' });
   if (!resp.ok) {
     throw new Error('Falha ao carregar notas do servidor local.');
@@ -24,6 +102,7 @@ export async function fetchWorkspaceFromServer(): Promise<{
   return {
     data: normalizeWorkspaceData(json.data),
     storagePath: typeof json.storagePath === 'string' ? json.storagePath : '',
+    backendAvailable: true,
   };
 }
 
@@ -31,9 +110,13 @@ export async function saveWorkspaceToServer(
   notes: Note[],
   tagRules: TagRule[],
   agentLogs: AgentLog[]
-): Promise<{ savedAt: number; pendingMutations: BridgeMutationEvent[] }> {
+): Promise<{ savedAt: number; pendingMutations: BridgeMutationEvent[]; backendAvailable: boolean }> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { savedAt: Date.now(), pendingMutations: [] };
+    return { savedAt: Date.now(), pendingMutations: [], backendAvailable: false };
+  }
+  const hasBackend = await checkBackendAvailable();
+  if (!hasBackend) {
+    return { savedAt: Date.now(), pendingMutations: [], backendAvailable: false };
   }
   const resp = await fetch('/api/workspace', {
     method: 'PUT',
@@ -43,12 +126,15 @@ export async function saveWorkspaceToServer(
   if (!resp.ok) {
     throw new Error('Falha ao salvar notas no servidor.');
   }
-  return (await resp.json()) as { savedAt: number; pendingMutations: BridgeMutationEvent[] };
+  const json = (await resp.json()) as { savedAt: number; pendingMutations: BridgeMutationEvent[] };
+  return { ...json, backendAvailable: true };
 }
 
 export async function ackBridgeMutations(mutationIds: string[]): Promise<void> {
   if (mutationIds.length === 0) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const hasBackend = await checkBackendAvailable();
+  if (!hasBackend) return;
   await fetch('/api/bridge/ack', {
     method: 'POST',
     headers: JSON_HEADERS,
@@ -188,6 +274,8 @@ export function subscribeBridgeStream(
   const controller = new AbortController();
 
   async function connect() {
+    const hasBackend = await checkBackendAvailable();
+    if (!hasBackend) return;
     while (!controller.signal.aborted) {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         await waitForOnline(controller.signal);

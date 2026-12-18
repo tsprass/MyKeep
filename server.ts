@@ -53,22 +53,68 @@ function requireAgentToken(req: AuthedRequest, res: Response, next: NextFunction
   next();
 }
 
+function isLocalhostRequest(req: Request): boolean {
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '').toLowerCase();
+  const host = String(req.headers.host || '').toLowerCase();
+  const effectiveHost = (forwardedHost || host).split(',')[0].trim();
+  const hostname = effectiveHost.replace(/:\d+$/, '');
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '[::1]' ||
+    hostname === '::1'
+  );
+}
+
+function requireLocalServer(req: Request, res: Response, next: NextFunction) {
+  if (!isLocalhostRequest(req)) {
+    res.status(403).json({
+      error:
+        'Armazenamento direto no servidor disponível apenas em localhost. No acesso pela nuvem, suas notas ficam privadas no seu navegador e no seu Google Drive.',
+      localOnly: true,
+    });
+    return;
+  }
+  next();
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'mykeep' });
+  app.get('/api/health', (req, res) => {
+    res.json({
+      ok: true,
+      service: 'mykeep',
+      workspaceMode: isLocalhostRequest(req) ? 'local-server' : 'browser-drive',
+    });
   });
 
-  // --- Direct Workspace Persistence Routes (Zero Firebase / Zero Login) ---
-  app.get('/api/workspace', (_req: Request, res: Response) => {
+  app.get('/api/config', (_req, res) => {
+    const googleClientId = (
+      process.env.VITE_GOOGLE_CLIENT_ID ||
+      process.env.GOOGLE_CLIENT_ID ||
+      ''
+    ).trim();
+    const googleDriveScope = (
+      process.env.VITE_GOOGLE_DRIVE_SCOPE ||
+      process.env.GOOGLE_DRIVE_SCOPE ||
+      ''
+    ).trim();
+    res.json({
+      googleClientId: googleClientId || null,
+      googleDriveScope: googleDriveScope || null,
+    });
+  });
+
+  // --- Direct Workspace Persistence Routes (Localhost PC only — never shared on public URLs) ---
+  app.get('/api/workspace', requireLocalServer, (_req: Request, res: Response) => {
     const result = getFullWorkspaceData(DEFAULT_WORKSPACE_ID);
     res.json(result);
   });
 
-  app.put('/api/workspace', (req: Request, res: Response) => {
+  app.put('/api/workspace', requireLocalServer, (req: Request, res: Response) => {
     const notes = Array.isArray(req.body?.notes) ? (req.body.notes as Note[]) : [];
     const tagRules = Array.isArray(req.body?.tagRules) ? (req.body.tagRules as TagRule[]) : [];
     const agentLogs = Array.isArray(req.body?.agentLogs)
@@ -83,7 +129,7 @@ async function startServer() {
     res.json({ saved: true, savedAt, pendingMutations });
   });
 
-  app.post('/api/bridge/sync', (req: Request, res: Response) => {
+  app.post('/api/bridge/sync', requireLocalServer, (req: Request, res: Response) => {
     const notes = Array.isArray(req.body?.notes) ? (req.body.notes as Note[]) : [];
     const tagRules = Array.isArray(req.body?.tagRules) ? (req.body.tagRules as TagRule[]) : [];
     const agentLogs = Array.isArray(req.body?.agentLogs)
@@ -98,7 +144,7 @@ async function startServer() {
     res.json({ synced: true, savedAt, pendingMutations });
   });
 
-  app.post('/api/bridge/ack', (req: Request, res: Response) => {
+  app.post('/api/bridge/ack', requireLocalServer, (req: Request, res: Response) => {
     const ids = Array.isArray(req.body?.mutationIds)
       ? req.body.mutationIds.map(String)
       : [];
@@ -106,7 +152,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.get('/api/bridge/stream', (req: Request, res: Response) => {
+  app.get('/api/bridge/stream', requireLocalServer, (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -129,7 +175,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/bridge/tokens', (req: Request, res: Response) => {
+  app.get('/api/bridge/tokens', requireLocalServer, (req: Request, res: Response) => {
     const snapshot = getWorkspaceSnapshot(DEFAULT_WORKSPACE_ID);
     res.json({
       tokens: listAgentTokens(),
@@ -140,7 +186,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/bridge/tokens', (req: Request, res: Response) => {
+  app.post('/api/bridge/tokens', requireLocalServer, (req: Request, res: Response) => {
     const label = typeof req.body?.label === 'string' ? req.body.label : 'Claude / Antigravity';
     const rawType = req.body?.agentType;
     const agentType =
@@ -151,7 +197,7 @@ async function startServer() {
     res.status(201).json(created);
   });
 
-  app.delete('/api/bridge/tokens/:tokenId', (req: Request, res: Response) => {
+  app.delete('/api/bridge/tokens/:tokenId', requireLocalServer, (req: Request, res: Response) => {
     const ok = revokeAgentToken(String(req.params.tokenId));
     if (!ok) {
       res.status(404).json({ error: 'Token não encontrado.' });
@@ -161,7 +207,7 @@ async function startServer() {
   });
 
   // Live MCP playground runner
-  app.post('/api/bridge/mcp-test', async (req: Request, res: Response) => {
+  app.post('/api/bridge/mcp-test', requireLocalServer, async (req: Request, res: Response) => {
     try {
       const agentType = req.body?.agentType === 'antigravity' ? 'antigravity' : 'claude';
       const rpc = req.body?.rpc as JsonRpcRequest;
@@ -360,6 +406,27 @@ async function startServer() {
   // --- Vite Middleware (dev) or Static Dist (prod) ---
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    // Clean up any previously registered VitePWA dev-sw.js in user browsers
+    app.get('/dev-sw.js', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.type('application/javascript').send(`
+        self.addEventListener('install', () => self.skipWaiting());
+        self.addEventListener('activate', (event) => {
+          event.waitUntil((async () => {
+            try {
+              const keys = await caches.keys();
+              await Promise.all(keys.map((k) => caches.delete(k)));
+            } catch {}
+            await self.registration.unregister();
+            const clients = await self.clients.matchAll({ type: 'window' });
+            for (const client of clients) {
+              client.navigate(client.url);
+            }
+          })());
+        });
+      `);
+    });
+
     // When HMR is disabled in AI Studio, serve a WebSocket-free /@vite/client shim
     // so the browser never opens a ws:// connection that fails behind the proxy.
     if (process.env.DISABLE_HMR === 'true') {

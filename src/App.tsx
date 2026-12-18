@@ -2,12 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   Bell,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
   Download,
   Filter,
   HardDrive,
   Hash,
   LayoutGrid,
   List,
+  Loader2,
+  LogOut,
   Menu,
   Moon,
   Plus,
@@ -22,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentsHub } from './components/AgentsHub';
+import { DriveSyncModal } from './components/DriveSyncModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { NoteCard } from './components/NoteCard';
 import { NoteComposer } from './components/NoteComposer';
@@ -32,10 +38,20 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   ackBridgeMutations,
+  fetchRuntimeConfig,
   fetchWorkspaceFromServer,
   saveWorkspaceToServer,
   subscribeBridgeStream,
 } from './lib/apiClient';
+import {
+  clearDriveSession,
+  connectGoogleDrive,
+  DriveAuthExpiredError,
+  mergeWorkspaces,
+  pullWorkspaceFromDrive,
+  saveWorkspaceToDrive,
+  type DriveAccountInfo,
+} from './lib/googleDrive';
 import { LanguageProvider, useI18n } from './lib/i18n';
 import { downloadMarkdownFile, notesBundleToMarkdown } from './lib/markdownExport';
 import {
@@ -95,7 +111,14 @@ function MyKeepWorkspace() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return localStorage.getItem('mykeep_theme') === 'dark' || localStorage.getItem('kipra_theme') === 'dark';
+    try {
+      return (
+        localStorage.getItem('mykeep_theme') === 'dark' ||
+        localStorage.getItem('kipra_theme') === 'dark'
+      );
+    } catch {
+      return false;
+    }
   });
 
   const [editingNote, setEditingNote] = useState<Note | null>(null);
@@ -103,6 +126,16 @@ function MyKeepWorkspace() {
   const [quickTagInput, setQuickTagInput] = useState('');
   const [addingQuickTag, setAddingQuickTag] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  // Direct Google Drive sync state (pure GIS, zero Firebase)
+  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const [googleDriveScope, setGoogleDriveScope] = useState<string | null>(null);
+  const [driveAccount, setDriveAccount] = useState<DriveAccountInfo | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveHasRemoteFile, setDriveHasRemoteFile] = useState(false);
+  const [driveLastSyncedAt, setDriveLastSyncedAt] = useState<number | null>(null);
+  const [driveHasUnsyncedChanges, setDriveHasUnsyncedChanges] = useState(false);
+  const [driveModalMode, setDriveModalMode] = useState<'confirm-save' | 'setup-guide' | null>(null);
 
   const { isOnline, justReconnected } = useOnlineStatus();
   const processedMutationsRef = useRef<Set<string>>(new Set());
@@ -133,7 +166,11 @@ function MyKeepWorkspace() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
-    localStorage.setItem('mykeep_theme', darkMode ? 'dark' : 'light');
+    try {
+      localStorage.setItem('mykeep_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage access errors
+    }
   }, [darkMode]);
 
   const persistLocalSnapshot = useCallback(
@@ -244,6 +281,7 @@ function MyKeepWorkspace() {
       if (!opts?.skipServerSave) {
         scheduleServerSave();
       }
+      setDriveHasUnsyncedChanges(true);
     },
     [persistLocalSnapshot, scheduleServerSave]
   );
@@ -259,6 +297,10 @@ function MyKeepWorkspace() {
       setSyncError(null);
       try {
         const res = await fetchWorkspaceFromServer();
+        if (!res.backendAvailable) {
+          setDataLoading(false);
+          return;
+        }
         setStoragePath(res.storagePath);
 
         const curr = stateRef.current;
@@ -305,6 +347,198 @@ function MyKeepWorkspace() {
   useEffect(() => {
     void loadFromServer();
   }, [loadFromServer]);
+
+  // Load runtime public config for direct Google Drive sync (zero Firebase)
+  useEffect(() => {
+    let active = true;
+    void fetchRuntimeConfig().then((cfg) => {
+      if (!active) return;
+      setGoogleClientId(cfg.googleClientId);
+      setGoogleDriveScope(cfg.googleDriveScope);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const applyPulledDriveWorkspace = useCallback(
+    (remote: ReturnType<typeof normalizeWorkspaceData>) => {
+      const curr = stateRef.current;
+      const merged = mergeWorkspaces(
+        {
+          version: 1,
+          updatedAt: curr.lastSyncedAt ?? 0,
+          notes: curr.notes,
+          tagRules: curr.tagRules,
+          agentLogs: curr.agentLogs,
+        },
+        remote
+      );
+      const now = Date.now();
+      stateRef.current = {
+        notes: merged.notes,
+        tagRules: merged.tagRules,
+        agentLogs: merged.agentLogs,
+        lastSyncedAt: now,
+        hasPendingLocal: true,
+      };
+      setNotes(merged.notes);
+      setTagRules(merged.tagRules);
+      setAgentLogs(merged.agentLogs);
+      setHasPendingLocal(true);
+      persistLocalSnapshot({
+        notes: merged.notes,
+        tagRules: merged.tagRules,
+        agentLogs: merged.agentLogs,
+        lastSyncedAt: now,
+        hasUnsavedLocalChanges: true,
+      });
+      scheduleServerSave();
+      return merged.notes.length;
+    },
+    [persistLocalSnapshot, scheduleServerSave]
+  );
+
+  const handleConnectDrive = useCallback(async () => {
+    if (!googleClientId) {
+      setDriveModalMode('setup-guide');
+      return;
+    }
+    if (!isOnline) {
+      showToast(
+        t(
+          'Conecte-se à internet para sincronizar com o Google Drive.',
+          'Go online to sync with Google Drive.'
+        )
+      );
+      return;
+    }
+    setDriveBusy(true);
+    setSyncError(null);
+    try {
+      const account = await connectGoogleDrive(googleClientId, googleDriveScope);
+      setDriveAccount(account);
+
+      // Safe read-only pull from Google Drive upon connecting
+      const pulled = await pullWorkspaceFromDrive();
+      if (pulled.found) {
+        setDriveHasRemoteFile(true);
+        const totalNotes = applyPulledDriveWorkspace(pulled.data);
+        setDriveLastSyncedAt(Date.now());
+        setDriveHasUnsyncedChanges(false);
+        showToast(
+          t(
+            `Google Drive conectado · ${totalNotes} nota(s) carregada(s).`,
+            `Google Drive connected · ${totalNotes} note(s) loaded.`
+          )
+        );
+      } else {
+        setDriveHasRemoteFile(false);
+        setDriveHasUnsyncedChanges(stateRef.current.notes.length > 0);
+        showToast(
+          t(
+            'Google Drive conectado. Clique em "Salvar" para enviar suas notas.',
+            'Google Drive connected. Click "Save" to upload your notes.'
+          )
+        );
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : t('Não foi possível conectar ao Google Drive.', 'Could not connect to Google Drive.')
+      );
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [applyPulledDriveWorkspace, googleClientId, googleDriveScope, isOnline, showToast, t]);
+
+  const handlePullFromDrive = useCallback(async () => {
+    if (!driveAccount) return;
+    setDriveBusy(true);
+    try {
+      const pulled = await pullWorkspaceFromDrive();
+      if (!pulled.found) {
+        setDriveHasRemoteFile(false);
+        showToast(
+          t(
+            'Nenhum arquivo mykeep-workspace.json encontrado no Drive ainda.',
+            'No mykeep-workspace.json file found in Google Drive yet.'
+          )
+        );
+        return;
+      }
+      setDriveHasRemoteFile(true);
+      const totalNotes = applyPulledDriveWorkspace(pulled.data);
+      setDriveLastSyncedAt(Date.now());
+      setDriveHasUnsyncedChanges(false);
+      showToast(
+        t(
+          `Notas atualizadas do Google Drive (${totalNotes}).`,
+          `Notes refreshed from Google Drive (${totalNotes}).`
+        )
+      );
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        clearDriveSession();
+        setDriveAccount(null);
+      }
+      showToast(
+        err instanceof Error
+          ? err.message
+          : t('Falha ao puxar notas do Google Drive.', 'Failed to pull notes from Google Drive.')
+      );
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [applyPulledDriveWorkspace, driveAccount, showToast, t]);
+
+  const handleConfirmSaveToDrive = useCallback(async () => {
+    if (!driveAccount) return;
+    setDriveBusy(true);
+    try {
+      const curr = stateRef.current;
+      const result = await saveWorkspaceToDrive({
+        version: 1,
+        updatedAt: Date.now(),
+        notes: curr.notes,
+        tagRules: curr.tagRules,
+        agentLogs: curr.agentLogs,
+      });
+      setDriveHasRemoteFile(true);
+      setDriveLastSyncedAt(result.savedAt);
+      setDriveHasUnsyncedChanges(false);
+      setDriveModalMode(null);
+      showToast(
+        result.created
+          ? t(
+              'Arquivo MyKeep/mykeep-workspace.json criado no Google Drive.',
+              'Created MyKeep/mykeep-workspace.json in Google Drive.'
+            )
+          : t('Notas salvas no Google Drive.', 'Notes saved to Google Drive.')
+      );
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        clearDriveSession();
+        setDriveAccount(null);
+        setDriveModalMode(null);
+      }
+      showToast(
+        err instanceof Error
+          ? err.message
+          : t('Falha ao salvar no Google Drive.', 'Failed to save to Google Drive.')
+      );
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [driveAccount, showToast, t]);
+
+  const handleDisconnectDrive = useCallback(() => {
+    clearDriveSession();
+    setDriveAccount(null);
+    setDriveHasUnsyncedChanges(false);
+    showToast(t('Desconectado do Google Drive.', 'Disconnected from Google Drive.'));
+  }, [showToast, t]);
 
   // Auto-flush unsaved offline edits when connection returns
   useEffect(() => {
@@ -1128,8 +1362,103 @@ function MyKeepWorkspace() {
             </div>
           </nav>
 
-          {/* Direct Local Storage + Import/Export + PWA Install */}
-          <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+          {/* Direct Google Drive Sync + Local Auto-Save + Import/Export + PWA Install */}
+          <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            {/* Direct Google Drive Sync (Zero Firebase) */}
+            <div className="px-1">
+              {driveAccount ? (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#0E1116] p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate">
+                      <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="truncate" title={driveAccount.email}>
+                        {driveAccount.email}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleDisconnectDrive}
+                      disabled={driveBusy}
+                      title={t('Desconectar Google Drive', 'Disconnect Google Drive')}
+                      className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
+                    >
+                      <LogOut className="w-3 h-3" />
+                    </button>
+                  </div>
+                  {driveLastSyncedAt && (
+                    <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                      {t('Drive sincronizado às', 'Drive synced at')}{' '}
+                      {new Date(driveLastSyncedAt).toLocaleTimeString(locale, {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </p>
+                  )}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={driveBusy || !isOnline}
+                      onClick={() => void handlePullFromDrive()}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B22] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 disabled:opacity-50"
+                    >
+                      {driveBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <CloudDownload className="w-3 h-3" />
+                      )}
+                      {t('Puxar', 'Pull')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={driveBusy || !isOnline}
+                      onClick={() => setDriveModalMode('confirm-save')}
+                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                        driveHasUnsyncedChanges
+                          ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                          : 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90'
+                      }`}
+                    >
+                      <CloudUpload className="w-3 h-3" />
+                      {t('Salvar', 'Save')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={driveBusy}
+                  onClick={() => void handleConnectDrive()}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0E1116] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/5 transition-colors shadow-2xs disabled:opacity-60"
+                >
+                  {driveBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <svg viewBox="0 0 48 48" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
+                      <path
+                        fill="#EA4335"
+                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                      />
+                      <path
+                        fill="#4285F4"
+                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                      />
+                    </svg>
+                  )}
+                  <span className="truncate">
+                    {t('Conectar Google Drive', 'Connect Google Drive')}
+                  </span>
+                </button>
+              )}
+            </div>
+
             <div className="px-2 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
@@ -1547,6 +1876,17 @@ function MyKeepWorkspace() {
         tagRules={tagRules}
         onClose={() => setOrganizeOpen(false)}
         onApply={handleApplyOrganization}
+      />
+
+      <DriveSyncModal
+        mode={driveModalMode}
+        accountEmail={driveAccount?.email}
+        notesCount={notes.length}
+        tagRulesCount={tagRules.length}
+        willCreateNewFile={!driveHasRemoteFile}
+        isBusy={driveBusy}
+        onConfirmSave={handleConfirmSaveToDrive}
+        onClose={() => setDriveModalMode(null)}
       />
 
       {/* Quiet Toast Feedback */}

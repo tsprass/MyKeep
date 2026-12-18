@@ -18,8 +18,12 @@ npm run dev
    - Stored in `MYKEEP_DATA_DIR` (if set in `.env`), or `.mykeep-data/mykeep-workspace.json` by default.
    - **Google Drive for Desktop tip (Windows)**: Set `MYKEEP_DATA_DIR="G:\\My Drive\\MyKeep"` in `.env` so both MyKeep and Claude read/write **directly** to `G:\My Drive\MyKeep\mykeep-workspace.json` — Google Drive for Desktop syncs it automatically with zero OAuth, zero Firebase, and zero confirmation clicks!
    - The server also watches file `mtimeMs` so external syncs are picked up automatically.
-2. **Browser offline cache**: `localStorage` (`src/lib/workspaceStore.ts`) — edits made offline auto-sync when back online.
-3. **Every MCP edit saves directly to `mykeep-workspace.json`** AND pushes live updates to any open MyKeep browser tab via SSE (`/api/bridge/stream`).
+2. **Direct Google Drive Sync (Mobile & Web — Zero Firebase)**:
+   - Uses Google Identity Services (`src/lib/googleDrive.ts`) directly against Google Drive API v3 (`MyKeep/mykeep-workspace.json`) — zero Firebase, in-memory token only, and explicit confirmation modal before writing to Drive.
+   - Set `GOOGLE_CLIENT_ID` (or `VITE_GOOGLE_CLIENT_ID`) in `.env` (local) or Cloud Run environment variables (published mobile app).
+   - Once MyKeep creates `MyKeep/mykeep-workspace.json` in Drive, Google Drive for Desktop syncs that exact same file to `G:\My Drive\MyKeep\mykeep-workspace.json` on Windows, keeping PC, Claude, and mobile in sync.
+3. **Browser offline cache**: `localStorage` (`src/lib/workspaceStore.ts`) — edits made offline auto-sync when back online.
+4. **Every MCP edit saves directly to `mykeep-workspace.json`** AND pushes live updates to any open MyKeep browser tab via SSE (`/api/bridge/stream`).
 
 ## Connecting Claude via MCP
 
@@ -97,6 +101,8 @@ Same `Authorization: Bearer kpr_...` header:
 - `server/auth.ts` — Persisted SHA-256 `kpr_...` MCP agent tokens (zero Firebase)
 - `mcp-stdio.mjs` — Zero-dependency stdio-to-HTTP bridge for Claude Desktop/Duet
 - `src/lib/workspaceStore.ts` — Local cache, JSON import/export, and note helpers
+- `src/lib/googleDrive.ts` — Direct Google Identity Services + Drive API v3 client (zero Firebase)
+- `src/components/DriveSyncModal.tsx` — Explicit save confirmation & Google Cloud setup guide
 - `src/lib/i18n.tsx` — Bilingual PT / EN language provider (`mykeep_lang`)
 - `src/components/AgentsHub.tsx` — Token management, tag rules, MCP playground
 
