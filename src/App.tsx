@@ -47,6 +47,7 @@ import {
   clearDriveSession,
   connectGoogleDrive,
   DriveAuthExpiredError,
+  getRememberedDriveEmail,
   mergeWorkspaces,
   pullWorkspaceFromDrive,
   saveWorkspaceToDrive,
@@ -534,7 +535,7 @@ function MyKeepWorkspace() {
   }, [driveAccount, showToast, t]);
 
   const handleDisconnectDrive = useCallback(() => {
-    clearDriveSession();
+    clearDriveSession({ forgetHint: true });
     setDriveAccount(null);
     setDriveHasUnsyncedChanges(false);
     showToast(t('Desconectado do Google Drive.', 'Disconnected from Google Drive.'));
@@ -1452,8 +1453,10 @@ function MyKeepWorkspace() {
                       />
                     </svg>
                   )}
-                  <span className="truncate">
-                    {t('Conectar Google Drive', 'Connect Google Drive')}
+                  <span className="truncate" title={getRememberedDriveEmail() || undefined}>
+                    {getRememberedDriveEmail()
+                      ? t('Sincronizar Google Drive', 'Sync Google Drive')
+                      : t('Conectar Google Drive', 'Connect Google Drive')}
                   </span>
                 </button>
               )}

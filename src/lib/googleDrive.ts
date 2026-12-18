@@ -16,8 +16,10 @@ interface GisTokenResponse {
   error_description?: string;
 }
 
+const DRIVE_HINT_EMAIL_KEY = 'mykeep_drive_hint_email';
+
 interface GisTokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+  requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
 }
 
 interface GoogleIdentityGlobal {
@@ -26,6 +28,7 @@ interface GoogleIdentityGlobal {
       initTokenClient: (config: {
         client_id: string;
         scope: string;
+        hint?: string;
         callback: (resp: GisTokenResponse) => void;
         error_callback?: (err: { type?: string; message?: string }) => void;
       }) => GisTokenClient;
@@ -116,12 +119,38 @@ export function getInMemoryDriveToken(): string | null {
   return cachedAccessToken;
 }
 
-export function clearDriveSession(): void {
+export function getRememberedDriveEmail(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = localStorage.getItem(DRIVE_HINT_EMAIL_KEY)?.trim();
+    return val || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRememberedDriveEmail(email: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (email && email.includes('@')) {
+      localStorage.setItem(DRIVE_HINT_EMAIL_KEY, email.trim());
+    } else {
+      localStorage.removeItem(DRIVE_HINT_EMAIL_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearDriveSession(opts?: { forgetHint?: boolean }): void {
   const token = cachedAccessToken;
   cachedAccessToken = null;
   tokenExpiresAt = 0;
   cachedFileId = null;
   cachedFolderId = null;
+  if (opts?.forgetHint) {
+    saveRememberedDriveEmail(null);
+  }
   if (token && typeof window !== 'undefined' && window.google?.accounts?.oauth2?.revoke) {
     try {
       window.google.accounts.oauth2.revoke(token, () => {
@@ -149,12 +178,14 @@ export async function connectGoogleDrive(
   }
 
   const scope = (scopeOverride || '').trim() || DEFAULT_DRIVE_SCOPE;
+  const savedHint = getRememberedDriveEmail();
 
   const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
     let settled = false;
     const client = oauth2.initTokenClient({
       client_id: trimmedId,
       scope,
+      ...(savedHint ? { hint: savedHint } : {}),
       callback: (resp) => {
         if (settled) return;
         settled = true;
@@ -182,7 +213,11 @@ export async function connectGoogleDrive(
         );
       },
     });
-    client.requestAccessToken({ prompt: cachedAccessToken ? '' : 'consent' });
+    // Skip repeated permission screen when user has already authorized before
+    client.requestAccessToken({
+      prompt: savedHint || cachedAccessToken ? '' : 'consent',
+      ...(savedHint ? { hint: savedHint } : {}),
+    });
   });
 
   cachedAccessToken = tokenResp.access_token || null;
@@ -200,9 +235,13 @@ export async function connectGoogleDrive(
   const aboutJson = (await aboutResp.json()) as {
     user?: { displayName?: string; emailAddress?: string };
   };
+  const email = aboutJson.user?.emailAddress || 'Google Drive';
+  if (aboutJson.user?.emailAddress) {
+    saveRememberedDriveEmail(aboutJson.user.emailAddress);
+  }
   return {
-    email: aboutJson.user?.emailAddress || 'Google Drive',
-    displayName: aboutJson.user?.displayName || aboutJson.user?.emailAddress || 'Google Drive',
+    email,
+    displayName: aboutJson.user?.displayName || email,
   };
 }
 
