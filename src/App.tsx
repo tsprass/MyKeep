@@ -49,6 +49,7 @@ import {
   DriveAuthExpiredError,
   getRememberedDriveEmail,
   mergeWorkspaces,
+  preloadGoogleIdentity,
   pullWorkspaceFromDrive,
   saveWorkspaceToDrive,
   type DriveAccountInfo,
@@ -356,6 +357,9 @@ function MyKeepWorkspace() {
       if (!active) return;
       setGoogleClientId(cfg.googleClientId);
       setGoogleDriveScope(cfg.googleDriveScope);
+      if (cfg.googleClientId) {
+        preloadGoogleIdentity();
+      }
     });
     return () => {
       active = false;

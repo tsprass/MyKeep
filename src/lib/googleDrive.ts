@@ -68,6 +68,14 @@ let cachedFileId: string | null = null;
 let cachedFolderId: string | null = null;
 let gisLoadPromise: Promise<void> | null = null;
 
+export function preloadGoogleIdentity(): void {
+  if (typeof window === 'undefined') return;
+  if (window.google?.accounts?.oauth2) return;
+  void ensureGisScriptLoaded().catch(() => {
+    // Ignore background preload errors (e.g. offline)
+  });
+}
+
 function ensureGisScriptLoaded(): Promise<void> {
   if (typeof window === 'undefined') {
     return Promise.reject(new Error('Google Drive disponível apenas no navegador.'));
@@ -82,12 +90,16 @@ function ensureGisScriptLoaded(): Promise<void> {
       `script[src="${GIS_SCRIPT_URL}"]`
     );
     if (existing) {
+      if (window.google?.accounts?.oauth2) {
+        resolve();
+        return;
+      }
       existing.addEventListener('load', () => resolve(), { once: true });
       existing.addEventListener(
         'error',
         () => {
           gisLoadPromise = null;
-          reject(new Error('Não foi possível carregar o Google Identity Services.'));
+          reject(new Error('Não foi possível carregar o login do Google.'));
         },
         { once: true }
       );
@@ -101,7 +113,7 @@ function ensureGisScriptLoaded(): Promise<void> {
     script.onload = () => resolve();
     script.onerror = () => {
       gisLoadPromise = null;
-      reject(new Error('Não foi possível carregar o Google Identity Services.'));
+      reject(new Error('Não foi possível carregar o login do Google.'));
     };
     document.head.appendChild(script);
   });
@@ -162,6 +174,88 @@ export function clearDriveSession(opts?: { forgetHint?: boolean }): void {
   }
 }
 
+function requestTokenSync(
+  trimmedId: string,
+  scope: string,
+  savedHint: string | null
+): Promise<GisTokenResponse> {
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) {
+    return Promise.reject(new Error('Login do Google ainda carregando. Toque novamente.'));
+  }
+
+  return new Promise<GisTokenResponse>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      fn();
+    };
+
+    // Guard against mobile browsers silently blocking/dropping the OAuth popup
+    const timeoutId = setTimeout(() => {
+      finish(() => {
+        saveRememberedDriveEmail(null);
+        reject(
+          new Error(
+            'A janela do Google não respondeu. Permita pop-ups e toque novamente para conectar.'
+          )
+        );
+      });
+    }, 35_000);
+
+    try {
+      const client = oauth2.initTokenClient({
+        client_id: trimmedId,
+        scope,
+        ...(savedHint ? { hint: savedHint } : {}),
+        callback: (resp) => {
+          finish(() => {
+            if (resp.error || !resp.access_token) {
+              if (savedHint) saveRememberedDriveEmail(null);
+              reject(
+                new Error(
+                  resp.error_description ||
+                    resp.error ||
+                    'Autorização com o Google Drive cancelada.'
+                )
+              );
+              return;
+            }
+            resolve(resp);
+          });
+        },
+        error_callback: (err) => {
+          finish(() => {
+            if (savedHint && err?.type !== 'popup_closed') {
+              saveRememberedDriveEmail(null);
+            }
+            reject(
+              new Error(
+                err?.type === 'popup_closed'
+                  ? 'Janela de login do Google fechada antes de concluir.'
+                  : err?.type === 'popup_failed_to_open'
+                  ? 'O navegador bloqueou a janela do Google. Permita pop-ups e tente de novo.'
+                  : err?.message || 'Não foi possível abrir o login do Google.'
+              )
+            );
+          });
+        },
+      });
+      client.requestAccessToken({
+        prompt: savedHint || cachedAccessToken ? '' : 'select_account',
+      });
+    } catch (err) {
+      finish(() => {
+        reject(
+          err instanceof Error ? err : new Error('Não foi possível abrir o login do Google.')
+        );
+      });
+    }
+  });
+}
+
 export async function connectGoogleDrive(
   clientId: string,
   scopeOverride?: string | null
@@ -170,55 +264,18 @@ export async function connectGoogleDrive(
   if (!trimmedId) {
     throw new Error('Google OAuth Client ID não configurado.');
   }
-  await ensureGisScriptLoaded();
-
-  const oauth2 = window.google?.accounts?.oauth2;
-  if (!oauth2) {
-    throw new Error('Google Identity Services não inicializou corretamente.');
-  }
 
   const scope = (scopeOverride || '').trim() || DEFAULT_DRIVE_SCOPE;
   const savedHint = getRememberedDriveEmail();
 
-  const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
-    let settled = false;
-    const client = oauth2.initTokenClient({
-      client_id: trimmedId,
-      scope,
-      ...(savedHint ? { hint: savedHint } : {}),
-      callback: (resp) => {
-        if (settled) return;
-        settled = true;
-        if (resp.error || !resp.access_token) {
-          reject(
-            new Error(
-              resp.error_description ||
-                resp.error ||
-                'Autorização com o Google Drive cancelada.'
-            )
-          );
-          return;
-        }
-        resolve(resp);
-      },
-      error_callback: (err) => {
-        if (settled) return;
-        settled = true;
-        reject(
-          new Error(
-            err?.type === 'popup_closed'
-              ? 'Janela de login do Google fechada antes de concluir.'
-              : err?.message || 'Não foi possível abrir o login do Google.'
-          )
-        );
-      },
-    });
-    // Skip repeated permission screen when user has already authorized before
-    client.requestAccessToken({
-      prompt: savedHint || cachedAccessToken ? '' : 'consent',
-      ...(savedHint ? { hint: savedHint } : {}),
-    });
-  });
+  // Execute synchronously inside click gesture when GIS is already preloaded (critical for mobile PWAs)
+  let tokenResp: GisTokenResponse;
+  if (window.google?.accounts?.oauth2) {
+    tokenResp = await requestTokenSync(trimmedId, scope, savedHint);
+  } else {
+    await ensureGisScriptLoaded();
+    tokenResp = await requestTokenSync(trimmedId, scope, savedHint);
+  }
 
   cachedAccessToken = tokenResp.access_token || null;
   const expiresSec = typeof tokenResp.expires_in === 'number' ? tokenResp.expires_in : 3500;
@@ -253,10 +310,24 @@ async function driveFetch(url: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers || {});
   headers.set('Authorization', `Bearer ${token}`);
 
-  const resp = await fetch(url, {
-    ...init,
-    headers,
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 18_000);
+
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Tempo esgotado ao comunicar com o Google Drive. Tente novamente.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (resp.status === 401) {
     cachedAccessToken = null;
