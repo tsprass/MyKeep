@@ -503,13 +503,38 @@ function MyKeepWorkspace() {
     setDriveBusy(true);
     try {
       const curr = stateRef.current;
-      const result = await saveWorkspaceToDrive({
-        version: 1,
+      let payloadToSave = {
+        version: 1 as const,
         updatedAt: Date.now(),
         notes: curr.notes,
         tagRules: curr.tagRules,
         agentLogs: curr.agentLogs,
-      });
+      };
+
+      // Pull & merge latest Drive changes right before saving so PC/Claude edits are never overwritten
+      const latestRemote = await pullWorkspaceFromDrive();
+      if (latestRemote.found) {
+        payloadToSave = mergeWorkspaces(payloadToSave, latestRemote.data);
+        stateRef.current = {
+          notes: payloadToSave.notes,
+          tagRules: payloadToSave.tagRules,
+          agentLogs: payloadToSave.agentLogs,
+          lastSyncedAt: payloadToSave.updatedAt,
+          hasPendingLocal: false,
+        };
+        setNotes(payloadToSave.notes);
+        setTagRules(payloadToSave.tagRules);
+        setAgentLogs(payloadToSave.agentLogs);
+        persistLocalSnapshot({
+          notes: payloadToSave.notes,
+          tagRules: payloadToSave.tagRules,
+          agentLogs: payloadToSave.agentLogs,
+          lastSyncedAt: payloadToSave.updatedAt,
+          hasUnsavedLocalChanges: false,
+        });
+      }
+
+      const result = await saveWorkspaceToDrive(payloadToSave);
       setDriveHasRemoteFile(true);
       setDriveLastSyncedAt(result.savedAt);
       setDriveHasUnsyncedChanges(false);
@@ -520,7 +545,7 @@ function MyKeepWorkspace() {
               'Arquivo MyKeep/mykeep-workspace.json criado no Google Drive.',
               'Created MyKeep/mykeep-workspace.json in Google Drive.'
             )
-          : t('Notas salvas no Google Drive.', 'Notes saved to Google Drive.')
+          : t('Notas mescladas e salvas no Google Drive.', 'Notes merged and saved to Google Drive.')
       );
     } catch (err) {
       if (err instanceof DriveAuthExpiredError) {
@@ -536,7 +561,7 @@ function MyKeepWorkspace() {
     } finally {
       setDriveBusy(false);
     }
-  }, [driveAccount, showToast, t]);
+  }, [driveAccount, persistLocalSnapshot, showToast, t]);
 
   const handleDisconnectDrive = useCallback(() => {
     clearDriveSession({ forgetHint: true });
